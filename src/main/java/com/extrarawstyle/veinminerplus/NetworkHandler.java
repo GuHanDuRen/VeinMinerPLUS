@@ -10,7 +10,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "7";
+    private static final String PROTOCOL_VERSION = "9";
     static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -25,6 +25,29 @@ public final class NetworkHandler {
                         context.player(), payload.held(), payload.bypassAeStorage())));
         registrar.playToServer(ModeChangePayload.TYPE, ModeChangePayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() -> ChainEvents.setMode(context.player(), payload.mode())));
+        registrar.playToServer(BlastStopPayload.TYPE, BlastStopPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> ChainEvents.stopAutomaticBlast(context.player())));
+        registrar.playToServer(BlastTargetRequestPayload.TYPE, BlastTargetRequestPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    ChainMode mode = ChainMode.fromOrdinal(payload.mode());
+                    if (context.player() instanceof ServerPlayer player && mode.isBlast()) {
+                        ChainEvents.stopAutomaticBlast(player);
+                        PacketDistributor.sendToPlayer(player,
+                                new BlastTargetSnapshotPayload(mode.id(), BlastDropSettings.getTarget(player, mode)));
+                    }
+                }));
+        registrar.playToClient(BlastTargetSnapshotPayload.TYPE, BlastTargetSnapshotPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> VeinMinerPlusClient.openBlastTargetScreen(
+                        payload.mode(), payload.target())));
+        registrar.playToServer(BlastTargetUpdatePayload.TYPE, BlastTargetUpdatePayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    ChainMode mode = ChainMode.fromOrdinal(payload.mode());
+                    if (context.player() instanceof ServerPlayer player && mode.isBlast() && payload.target() >= 0L) {
+                        BlastDropSettings.setTarget(player, mode, payload.target());
+                        player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
+                                "message.veinminerplus.blast_target_saved"), true);
+                    }
+                }));
         registrar.playToServer(ConfigRequestPayload.TYPE, ConfigRequestPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() -> {
                     if (context.player() instanceof ServerPlayer player) {
@@ -58,6 +81,18 @@ public final class NetworkHandler {
 
     static void sendModeChange(ChainMode mode) {
         PacketDistributor.sendToServer(new ModeChangePayload(mode.id()));
+    }
+
+    static void sendBlastStop() {
+        PacketDistributor.sendToServer(new BlastStopPayload());
+    }
+
+    static void sendBlastTargetRequest(ChainMode mode) {
+        PacketDistributor.sendToServer(new BlastTargetRequestPayload(mode.id()));
+    }
+
+    static void sendBlastTargetUpdate(ChainMode mode, long target) {
+        PacketDistributor.sendToServer(new BlastTargetUpdatePayload(mode.id(), target));
     }
 
     static void openConfigScreen(ServerPlayer player) {
@@ -124,6 +159,65 @@ public final class NetworkHandler {
         public static final StreamCodec<RegistryFriendlyByteBuf, ModeChangePayload> STREAM_CODEC = StreamCodec.of(
                 (buffer, payload) -> buffer.writeVarInt(payload.mode),
                 buffer -> new ModeChangePayload(buffer.readVarInt()));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record BlastStopPayload() implements CustomPacketPayload {
+        public static final Type<BlastStopPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(VeinMinerPlus.MODID, "blast_stop"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, BlastStopPayload> STREAM_CODEC = StreamCodec.of(
+                (buffer, payload) -> {
+                },
+                buffer -> new BlastStopPayload());
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record BlastTargetRequestPayload(int mode) implements CustomPacketPayload {
+        public static final Type<BlastTargetRequestPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(VeinMinerPlus.MODID, "blast_target_request"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, BlastTargetRequestPayload> STREAM_CODEC = StreamCodec.of(
+                (buffer, payload) -> buffer.writeVarInt(payload.mode()),
+                buffer -> new BlastTargetRequestPayload(buffer.readVarInt()));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record BlastTargetSnapshotPayload(int mode, long target) implements CustomPacketPayload {
+        public static final Type<BlastTargetSnapshotPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(VeinMinerPlus.MODID, "blast_target_snapshot"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, BlastTargetSnapshotPayload> STREAM_CODEC = StreamCodec.of(
+                (buffer, payload) -> {
+                    buffer.writeVarInt(payload.mode());
+                    buffer.writeLong(payload.target());
+                },
+                buffer -> new BlastTargetSnapshotPayload(buffer.readVarInt(), buffer.readLong()));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record BlastTargetUpdatePayload(int mode, long target) implements CustomPacketPayload {
+        public static final Type<BlastTargetUpdatePayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(VeinMinerPlus.MODID, "blast_target_update"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, BlastTargetUpdatePayload> STREAM_CODEC = StreamCodec.of(
+                (buffer, payload) -> {
+                    buffer.writeVarInt(payload.mode());
+                    buffer.writeLong(payload.target());
+                },
+                buffer -> new BlastTargetUpdatePayload(buffer.readVarInt(), buffer.readLong()));
 
         @Override
         public Type<? extends CustomPacketPayload> type() {

@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 
 import com.electronwill.nightconfig.core.CommentedConfig;
@@ -25,8 +26,11 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.TagParser;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.chat.Component;
@@ -36,6 +40,11 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -63,11 +72,17 @@ public final class CompatibilityCheck {
         loadConfig();
         checkDebugCommands();
         checkAePickupIsolation();
+        checkDropCounts();
+        checkBlastTargetParsing();
+        checkBlastTargets();
+        checkBlastJob();
         checkBlacklist();
         checkBlacklistCache();
         System.out.println("Compatibility checks passed: optional AE class loading, key/config packet round trips,"
                 + " packet limits, debug command permissions and persistence, AE pickup isolation,"
-                + " all-mode blacklist priority, wildcard rules, live tag updates and cache invalidation.");
+                + " chain drop totals, blast target suffix parsing and persistence, autonomous limits and wheel stop packets,"
+                + " all-mode blacklist priority, wildcard rules, live tag updates"
+                + " and cache invalidation.");
     }
 
     private static void checkOptionalClasses() throws Exception {
@@ -96,6 +111,20 @@ public final class CompatibilityCheck {
         roundTrip(NetworkHandler.ConfigSnapshotPayload.STREAM_CODEC, snapshot(maximumSnapshot, maximumSnapshot));
         roundTrip(NetworkHandler.BlacklistSyncPayload.STREAM_CODEC,
                 new NetworkHandler.BlacklistSyncPayload(maximumSnapshot));
+        roundTrip(NetworkHandler.BlastStopPayload.STREAM_CODEC, new NetworkHandler.BlastStopPayload());
+        for (int mode : List.of(-1, ChainMode.NORMAL.id(), ChainMode.BLAST_SAME.id(),
+                ChainMode.BLAST_ORES.id(), ChainMode.BLAST_ANY.id(), ChainMode.BLAST_LOGS.id(),
+                Integer.MAX_VALUE)) {
+            roundTrip(NetworkHandler.BlastTargetRequestPayload.STREAM_CODEC,
+                    new NetworkHandler.BlastTargetRequestPayload(mode));
+            for (long target : List.of(-1L, 0L, 1L, BlastDropSettings.parseTarget("20K"),
+                    (long) Integer.MAX_VALUE + 1L, Long.MAX_VALUE)) {
+                roundTrip(NetworkHandler.BlastTargetSnapshotPayload.STREAM_CODEC,
+                        new NetworkHandler.BlastTargetSnapshotPayload(mode, target));
+                roundTrip(NetworkHandler.BlastTargetUpdatePayload.STREAM_CODEC,
+                        new NetworkHandler.BlastTargetUpdatePayload(mode, target));
+            }
+        }
         RegistryFriendlyByteBuf buffer = buffer();
         try {
             try {
@@ -237,6 +266,269 @@ public final class CompatibilityCheck {
                 require(event.canPickup() == pickup, "Skipping AE storage changed normal inventory pickup");
             }
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void checkDropCounts() throws Exception {
+        Class<?> type = Class.forName("com.extrarawstyle.veinminerplus.ChainEvents$DropBuffer");
+        var constructor = type.getDeclaredConstructor(boolean.class);
+        constructor.setAccessible(true);
+        Object drops = constructor.newInstance(false);
+        Method add = type.getDeclaredMethod("add", ItemStack.class);
+        Method addExperience = type.getDeclaredMethod("addExperience", int.class);
+        Method clear = type.getDeclaredMethod("clear");
+        Field itemCount = type.getDeclaredField("itemCount");
+        Field items = type.getDeclaredField("items");
+        for (var member : List.of(add, addExperience, clear, itemCount, items)) {
+            member.setAccessible(true);
+        }
+
+        require(itemCount.getLong(drops) == 0, "New chain inherited a previous drop total");
+        add.invoke(drops, ItemStack.EMPTY);
+        require(itemCount.getLong(drops) == 0, "Empty stack counted as a drop");
+        add.invoke(drops, new ItemStack(Items.DIAMOND, 48));
+        add.invoke(drops, new ItemStack(Items.DIAMOND, 8));
+        require(itemCount.getLong(drops) == 56, "Merging into an existing stack lost drop units");
+        add.invoke(drops, new ItemStack(Items.DIAMOND, 80));
+        ItemStack source = new ItemStack(Items.IRON_INGOT, 130);
+        add.invoke(drops, source);
+        source.setCount(0);
+        List<ItemStack> buffered = (List<ItemStack>) items.get(drops);
+        require(itemCount.getLong(drops) == 266
+                        && buffered.stream().mapToLong(ItemStack::getCount).sum() == 266,
+                "Mixed items or split stacks changed the drop total");
+        addExperience.invoke(drops, 1000);
+        require(itemCount.getLong(drops) == 266, "Experience counted as dropped items");
+        buffered.getFirst().shrink(20);
+        require(itemCount.getLong(drops) == 266, "Storage insertion changed the original drop total");
+        clear.invoke(drops);
+        require(buffered.isEmpty() && itemCount.getLong(drops) == 266,
+                "Flushing drops discarded the chain's final total");
+    }
+
+    private static void checkBlastTargetParsing() {
+        var valid = Map.ofEntries(
+                Map.entry("20k", 20_000L), Map.entry("20K", 20_000L),
+                Map.entry("20m", 20_000_000L), Map.entry("20M", 20_000_000L),
+                Map.entry("1m", 1_000_000L), Map.entry("0m", 0L),
+                Map.entry("20", 20L), Map.entry("20000", 20_000L),
+                Map.entry("0", 0L), Map.entry("0k", 0L), Map.entry("0K", 0L),
+                Map.entry("00020", 20L), Map.entry("00020k", 20_000L), Map.entry("00020m", 20_000_000L),
+                Map.entry("0000", 0L),
+                Map.entry(Long.toString(Long.MAX_VALUE), Long.MAX_VALUE),
+                Map.entry("9223372036854775k", 9_223_372_036_854_775_000L),
+                Map.entry("9223372036854775K", 9_223_372_036_854_775_000L),
+                Map.entry("9223372036854m", 9_223_372_036_854_000_000L));
+        for (var sample : valid.entrySet()) {
+            require(BlastDropSettings.parseTarget(sample.getKey()) == sample.getValue(),
+                    "Blast target parsing changed the count: " + sample.getKey());
+        }
+        for (String invalid : List.of("", "k", "K", "m", "M", "-1", "-20k", "+20k", "1.5k", "20.0",
+                "1.5m", "20mm", "m20", "20mK", "k20", "20k1", "20kk", "20kK", "20Kk", "20KK",
+                "20 k", " 20k", "20k ", "20\n", "20k\n", "1e3",
+                "9223372036854775808", "9223372036854775808k", "9223372036854776k",
+                "9223372036855m", Long.toString(Long.MAX_VALUE) + "k")) {
+            require(BlastDropSettings.parseTarget(invalid) == -1L,
+                    "Malformed or overflowing blast target was accepted: " + invalid);
+        }
+    }
+
+    private static void checkBlastTargets() throws Exception {
+        CompoundTag data = new CompoundTag();
+        data.putString("unrelated", "preserved");
+        var modes = List.of(ChainMode.BLAST_SAME, ChainMode.BLAST_ORES,
+                ChainMode.BLAST_ANY, ChainMode.BLAST_LOGS);
+        var targets = List.of(BlastDropSettings.parseTarget("20k"), 64L,
+                (long) Integer.MAX_VALUE + 1L, Long.MAX_VALUE);
+        for (int index = 0; index < modes.size(); index++) {
+            ChainMode mode = modes.get(index);
+            require(BlastDropSettings.getTarget(data, mode) == 0L,
+                    "Unconfigured blast target should preserve held-key behavior");
+            BlastDropSettings.setTarget(data, mode, targets.get(index));
+        }
+        CompoundTag reloaded = TagParser.parseTag(data.toString());
+        for (int index = 0; index < modes.size(); index++) {
+            require(BlastDropSettings.getTarget(reloaded, modes.get(index)) == targets.get(index),
+                    "Blast targets were coupled or lost during persistence: " + modes.get(index));
+        }
+        require("preserved".equals(reloaded.getString("unrelated")),
+                "Saving blast targets overwrote unrelated player data");
+        CompoundTag beforeInvalid = reloaded.copy();
+        for (ChainMode mode : ChainMode.values()) {
+            if (!mode.isBlast()) {
+                BlastDropSettings.setTarget(reloaded, mode, 128L);
+                require(BlastDropSettings.getTarget(reloaded, mode) == 0L,
+                        "A non-blast mode accepted an automatic drop target");
+            }
+        }
+        for (long invalid : List.of(-1L, Long.MIN_VALUE)) {
+            for (ChainMode mode : modes) {
+                BlastDropSettings.setTarget(reloaded, mode, invalid);
+            }
+        }
+        require(beforeInvalid.equals(reloaded), "Invalid blast settings mutated player data");
+        BlastDropSettings.setTarget(reloaded, ChainMode.BLAST_SAME, 0L);
+        require(BlastDropSettings.getTarget(reloaded, ChainMode.BLAST_SAME) == 0L,
+                "Setting zero did not restore held-key behavior");
+        require(BlastDropSettings.getTarget(reloaded, ChainMode.BLAST_ORES) == 64L,
+                "Disabling one blast target changed another mode");
+        reloaded.getCompound("veinminerplusBlastDropTargets")
+                .putLong(ChainMode.BLAST_ANY.name(), -1L);
+        require(BlastDropSettings.getTarget(reloaded, ChainMode.BLAST_ANY) == 0L,
+                "Negative persisted blast target enabled autonomous mining");
+
+        ServerPlayer original = testPlayer();
+        original.getPersistentData().put("veinminerplusBlastDropTargets",
+                data.getCompound("veinminerplusBlastDropTargets").copy());
+        ServerPlayer respawned = testPlayer();
+        respawned.getPersistentData().putString("unrelated", "respawned");
+        BlastDropSettings.copy(original, respawned);
+        for (int index = 0; index < modes.size(); index++) {
+            require(BlastDropSettings.getTarget(respawned, modes.get(index)) == targets.get(index),
+                    "Player clone lost a blast target");
+        }
+        require("respawned".equals(respawned.getPersistentData().getString("unrelated")),
+                "Copying blast targets overwrote unrelated respawn data");
+        BlastDropSettings.setTarget(original, ChainMode.BLAST_ORES, 999L);
+        require(BlastDropSettings.getTarget(respawned, ChainMode.BLAST_ORES) == 64L,
+                "Player clone retained a mutable reference to the old targets");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void checkBlastJob() throws Exception {
+        Class<?> type = Class.forName("com.extrarawstyle.veinminerplus.ChainEvents$ChainJob");
+        Class<?> dropType = Class.forName("com.extrarawstyle.veinminerplus.ChainEvents$DropBuffer");
+        var dropConstructor = dropType.getDeclaredConstructor(boolean.class);
+        dropConstructor.setAccessible(true);
+        Object drops = dropConstructor.newInstance(false);
+        Method add = dropType.getDeclaredMethod("add", ItemStack.class);
+        Method reached = type.getDeclaredMethod("hasReachedDropTarget");
+        Method canContinue = type.getDeclaredMethod("canContinue");
+        Method blockBudget = type.getDeclaredMethod("hasBlockBudget");
+        Method toolUnchanged = type.getDeclaredMethod("isToolUnchanged");
+        Field items = dropType.getDeclaredField("items");
+        for (var member : List.of(add, reached, canContinue, blockBudget, toolUnchanged, items)) {
+            member.setAccessible(true);
+        }
+
+        ServerPlayer player = testPlayer();
+        ItemStack tool = new ItemStack(Items.DIAMOND_PICKAXE);
+        player.getInventory().setItem(0, tool);
+        Object job = allocateWithoutConstructor(type);
+        setField(job, "player", player);
+        setField(job, "drops", drops);
+        setField(job, "mode", ChainMode.BLAST_SAME);
+        setField(job, "toolSlot", 0);
+        setField(job, "dropTarget", 0L);
+        setField(job, "brokenCount", 1L);
+        setField(job, "totalLimit", 1);
+        Field heldField = ChainEvents.class.getDeclaredField("HELD_KEYS");
+        heldField.setAccessible(true);
+        Set<UUID> held = (Set<UUID>) heldField.get(null);
+        Field jobsField = ChainEvents.class.getDeclaredField("ACTIVE_JOBS");
+        jobsField.setAccessible(true);
+        Map<UUID, Object> jobs = (Map<UUID, Object>) jobsField.get(null);
+        try {
+            require(!(boolean) canContinue.invoke(job), "Unconfigured blast continued after key release");
+            require(!(boolean) blockBudget.invoke(job), "Unconfigured blast ignored the block cap");
+            held.add(player.getUUID());
+            require((boolean) canContinue.invoke(job), "Held-key blast could not continue");
+            held.remove(player.getUUID());
+
+            setField(job, "dropTarget", 10L);
+            require((boolean) canContinue.invoke(job), "Configured blast stopped after key release");
+            require((boolean) blockBudget.invoke(job), "Configured target was cut short by the block cap");
+            require(!(boolean) reached.invoke(job), "Empty drop buffer reached a positive target");
+            add.invoke(drops, new ItemStack(Items.DIAMOND, 9));
+            require(!(boolean) reached.invoke(job), "Blast stopped before the actual item target");
+            add.invoke(drops, new ItemStack(Items.DIAMOND, 4));
+            require((boolean) reached.invoke(job) && !(boolean) canContinue.invoke(job),
+                    "A multi-item drop that crossed the target did not stop the blast");
+            List<ItemStack> buffered = (List<ItemStack>) items.get(drops);
+            require(buffered.stream().mapToLong(ItemStack::getCount).sum() == 13L,
+                    "Stopping at a crossed target trimmed earned drops");
+            setField(job, "dropTarget", 13L);
+            require((boolean) reached.invoke(job), "Exactly meeting a drop target did not stop the blast");
+            setField(job, "dropTarget", 0L);
+            require(!(boolean) reached.invoke(job), "Zero target treated existing drops as a stop condition");
+
+            Object rootDrops = dropConstructor.newInstance(false);
+            setField(job, "drops", rootDrops);
+            setField(job, "dropTarget", 1L);
+            add.invoke(rootDrops, new ItemStack(Items.DIAMOND, 1));
+            require((boolean) reached.invoke(job) && !(boolean) canContinue.invoke(job),
+                    "The manually mined root block did not count toward the target");
+
+            setField(job, "drops", dropConstructor.newInstance(false));
+            setField(job, "dropTarget", 10L);
+            require((boolean) toolUnchanged.invoke(job), "Unchanged held tool interrupted autonomous mining");
+            tool.setDamageValue(4);
+            require((boolean) toolUnchanged.invoke(job), "Ordinary durability loss interrupted autonomous mining");
+            CompoundTag energy = new CompoundTag();
+            energy.putLong("energy", 1000L);
+            tool.set(DataComponents.CUSTOM_DATA, CustomData.of(energy));
+            require((boolean) toolUnchanged.invoke(job), "Charging a held tool interrupted autonomous mining");
+            energy.putLong("energy", 999L);
+            tool.set(DataComponents.CUSTOM_DATA, CustomData.of(energy));
+            require((boolean) toolUnchanged.invoke(job), "Energy consumption interrupted autonomous mining");
+            tool.setCount(2);
+            require((boolean) toolUnchanged.invoke(job), "Changing held stack count interrupted autonomous mining");
+            tool.setCount(1);
+            player.getInventory().setItem(0, tool.copy());
+            require((boolean) toolUnchanged.invoke(job), "Replacing a held stack interrupted autonomous mining");
+            ItemStack replacement = tool.copy();
+            replacement.set(DataComponents.CUSTOM_NAME, Component.literal("changed"));
+            player.getInventory().setItem(0, replacement);
+            require((boolean) toolUnchanged.invoke(job), "Changing held item components interrupted autonomous mining");
+            player.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+            require((boolean) toolUnchanged.invoke(job), "Changing held item type interrupted autonomous mining");
+            player.getInventory().setItem(0, ItemStack.EMPTY);
+            require((boolean) toolUnchanged.invoke(job), "Removing the held item interrupted autonomous mining");
+            player.getInventory().setItem(0, tool);
+            player.getInventory().setItem(1, new ItemStack(Items.DIAMOND_PICKAXE));
+            player.getInventory().selected = 1;
+            require((boolean) toolUnchanged.invoke(job) && (boolean) canContinue.invoke(job),
+                    "Changing selected slot interrupted autonomous mining");
+            setField(job, "dropTarget", 0L);
+            require(!(boolean) toolUnchanged.invoke(job), "Held-key mining lost its original selected-slot guard");
+            player.getInventory().selected = 0;
+            player.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+            require((boolean) toolUnchanged.invoke(job), "Held-key mining lost its existing same-slot refill behavior");
+            jobs.put(player.getUUID(), job);
+            setField(job, "dropTarget", 10L);
+            ChainEvents.stopAutomaticBlast(testPlayer());
+            require(jobs.get(player.getUUID()) == job, "Wheel stop affected another player's automatic blast");
+            setField(job, "dropTarget", 0L);
+            ChainEvents.stopAutomaticBlast(player);
+            require(jobs.get(player.getUUID()) == job, "Wheel stop cancelled a held-key job without a target");
+        } finally {
+            held.remove(player.getUUID());
+            jobs.remove(player.getUUID(), job);
+        }
+    }
+
+    private static ServerPlayer testPlayer() throws Exception {
+        ServerPlayer player = allocateWithoutConstructor(ServerPlayer.class);
+        player.setUUID(UUID.randomUUID());
+        Field inventory = Player.class.getDeclaredField("inventory");
+        inventory.setAccessible(true);
+        inventory.set(player, new Inventory(player));
+        return player;
+    }
+
+    private static <T> T allocateWithoutConstructor(Class<T> type) throws Exception {
+        // Job constructors require a live level; these checks need only their decision fields.
+        Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
+        Field unsafeField = unsafeClass.getDeclaredField("theUnsafe");
+        unsafeField.setAccessible(true);
+        Object unsafe = unsafeField.get(null);
+        return type.cast(unsafeClass.getMethod("allocateInstance", Class.class).invoke(unsafe, type));
+    }
+
+    private static void setField(Object target, String name, Object value) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     private static void checkBlacklist() throws Exception {

@@ -13,7 +13,7 @@ import net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper;
 import net.minecraftforge.fml.relauncher.Side;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "5";
+    private static final String PROTOCOL_VERSION = "7";
     public static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     public static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -37,6 +37,13 @@ public final class NetworkHandler {
         CHANNEL.registerMessage(ProgressHandler.class, ProgressMessage.class, packetId++, Side.CLIENT);
         CHANNEL.registerMessage(LowTpsRadiusNoticeHandler.class, LowTpsRadiusMessage.class, packetId++, Side.CLIENT);
         CHANNEL.registerMessage(BlacklistSyncHandler.class, BlacklistSyncMessage.class, packetId++, Side.CLIENT);
+        CHANNEL.registerMessage(BlastTargetRequestHandler.class, BlastTargetRequestMessage.class,
+                packetId++, Side.SERVER);
+        CHANNEL.registerMessage(BlastTargetSnapshotHandler.class, BlastTargetSnapshotMessage.class,
+                packetId++, Side.CLIENT);
+        CHANNEL.registerMessage(BlastTargetUpdateHandler.class, BlastTargetUpdateMessage.class,
+                packetId++, Side.SERVER);
+        CHANNEL.registerMessage(BlastStopHandler.class, BlastStopMessage.class, packetId++, Side.SERVER);
     }
 
     public static void sendKeyState(boolean held, boolean bypassAeStorage) {
@@ -47,15 +54,27 @@ public final class NetworkHandler {
         CHANNEL.sendToServer(new ModeChangeMessage(mode.id()));
     }
 
-    public static void sendProgress(EntityPlayerMP player, int count) {
+    public static void requestBlastTarget(ChainMode mode) {
+        CHANNEL.sendToServer(new BlastTargetRequestMessage(mode.id()));
+    }
+
+    public static void sendBlastTarget(ChainMode mode, long target) {
+        CHANNEL.sendToServer(new BlastTargetUpdateMessage(mode.id(), target));
+    }
+
+    public static void sendBlastStop() {
+        CHANNEL.sendToServer(new BlastStopMessage());
+    }
+
+    public static void sendProgress(EntityPlayerMP player, long count, long itemCount) {
         if (player != null && CHANNEL != null) {
-            CHANNEL.sendTo(new ProgressMessage(true, count, nextProgressSequence()), player);
+            CHANNEL.sendTo(new ProgressMessage(true, count, nextProgressSequence(), itemCount), player);
         }
     }
 
-    public static void clearProgress(EntityPlayerMP player, int count) {
+    public static void clearProgress(EntityPlayerMP player, long count, long itemCount) {
         if (player != null && CHANNEL != null) {
-            CHANNEL.sendTo(new ProgressMessage(false, count, nextProgressSequence()), player);
+            CHANNEL.sendTo(new ProgressMessage(false, count, nextProgressSequence(), itemCount), player);
         }
     }
 
@@ -151,6 +170,74 @@ public final class NetworkHandler {
 
     public static class ConfigRequestMessage implements IMessage {
         public ConfigRequestMessage() {
+        }
+
+        @Override
+        public void fromBytes(ByteBuf buf) {
+        }
+
+        @Override
+        public void toBytes(ByteBuf buf) {
+        }
+    }
+
+    public static class BlastTargetRequestMessage implements IMessage {
+        public int mode;
+
+        public BlastTargetRequestMessage() {
+        }
+
+        public BlastTargetRequestMessage(int mode) {
+            this.mode = mode;
+        }
+
+        @Override
+        public void fromBytes(ByteBuf buf) {
+            mode = buf.readInt();
+        }
+
+        @Override
+        public void toBytes(ByteBuf buf) {
+            buf.writeInt(mode);
+        }
+    }
+
+    public static class BlastTargetSnapshotMessage implements IMessage {
+        public int mode;
+        public long target;
+
+        public BlastTargetSnapshotMessage() {
+        }
+
+        public BlastTargetSnapshotMessage(int mode, long target) {
+            this.mode = mode;
+            this.target = target;
+        }
+
+        @Override
+        public void fromBytes(ByteBuf buf) {
+            mode = buf.readInt();
+            target = buf.readLong();
+        }
+
+        @Override
+        public void toBytes(ByteBuf buf) {
+            buf.writeInt(mode);
+            buf.writeLong(target);
+        }
+    }
+
+    public static class BlastTargetUpdateMessage extends BlastTargetSnapshotMessage {
+        public BlastTargetUpdateMessage() {
+        }
+
+        public BlastTargetUpdateMessage(int mode, long target) {
+            super(mode, target);
+        }
+    }
+
+    public static class BlastStopMessage implements IMessage {
+        public BlastStopMessage() {
         }
 
         @Override
@@ -288,30 +375,34 @@ public final class NetworkHandler {
 
     public static class ProgressMessage implements IMessage {
         private boolean active;
-        private int count;
+        private long count;
         private long sequence;
+        private long itemCount;
 
         public ProgressMessage() {
         }
 
-        public ProgressMessage(boolean active, int count, long sequence) {
+        public ProgressMessage(boolean active, long count, long sequence, long itemCount) {
             this.active = active;
             this.count = count;
             this.sequence = sequence;
+            this.itemCount = itemCount;
         }
 
         @Override
         public void fromBytes(ByteBuf buf) {
             active = buf.readBoolean();
-            count = buf.readInt();
+            count = buf.readableBytes() >= 24 ? buf.readLong() : buf.readInt();
             sequence = buf.readLong();
+            itemCount = buf.readableBytes() >= 8 ? buf.readLong() : 0L;
         }
 
         @Override
         public void toBytes(ByteBuf buf) {
             buf.writeBoolean(active);
-            buf.writeInt(count);
+            buf.writeLong(count);
             buf.writeLong(sequence);
+            buf.writeLong(itemCount);
         }
     }
 
@@ -414,6 +505,79 @@ public final class NetworkHandler {
         }
     }
 
+    public static class BlastTargetRequestHandler implements IMessageHandler<BlastTargetRequestMessage, IMessage> {
+        @Override
+        public IMessage onMessage(final BlastTargetRequestMessage message, final MessageContext context) {
+            if (context.getServerHandler() != null) {
+                context.getServerHandler().player.getServerWorld().addScheduledTask(new Runnable() {
+                    @Override
+                    public void run() {
+                        ChainMode mode = ChainMode.fromOrdinal(message.mode);
+                        if (mode.isBlast() && mode.id() == message.mode) {
+                            EntityPlayerMP player = context.getServerHandler().player;
+                            ChainEvents.stopAutomaticBlast(player);
+                            CHANNEL.sendTo(new BlastTargetSnapshotMessage(mode.id(),
+                                    BlastDropSettings.getTarget(player, mode)), player);
+                        }
+                    }
+                });
+            }
+            return null;
+        }
+    }
+
+    public static class BlastTargetUpdateHandler implements IMessageHandler<BlastTargetUpdateMessage, IMessage> {
+        @Override
+        public IMessage onMessage(final BlastTargetUpdateMessage message, final MessageContext context) {
+            if (context.getServerHandler() != null) {
+                context.getServerHandler().player.getServerWorld().addScheduledTask(new Runnable() {
+                    @Override
+                    public void run() {
+                        ChainMode mode = ChainMode.fromOrdinal(message.mode);
+                        if (mode.isBlast() && mode.id() == message.mode && message.target >= 0L) {
+                            EntityPlayerMP player = context.getServerHandler().player;
+                            BlastDropSettings.setTarget(player, mode, message.target);
+                            player.sendStatusMessage(new net.minecraft.util.text.TextComponentTranslation(
+                                    "message.veinminerplus.blast_target_saved"), true);
+                        }
+                    }
+                });
+            }
+            return null;
+        }
+    }
+
+    public static class BlastTargetSnapshotHandler
+            implements IMessageHandler<BlastTargetSnapshotMessage, IMessage> {
+        @Override
+        public IMessage onMessage(final BlastTargetSnapshotMessage message, MessageContext context) {
+            if (context.side == Side.CLIENT) {
+                net.minecraft.client.Minecraft.getMinecraft().addScheduledTask(new Runnable() {
+                    @Override
+                    public void run() {
+                        VeinMinerPlusClient.openBlastTargetScreen(message.mode, message.target);
+                    }
+                });
+            }
+            return null;
+        }
+    }
+
+    public static class BlastStopHandler implements IMessageHandler<BlastStopMessage, IMessage> {
+        @Override
+        public IMessage onMessage(BlastStopMessage message, final MessageContext context) {
+            if (context.getServerHandler() != null) {
+                context.getServerHandler().player.getServerWorld().addScheduledTask(new Runnable() {
+                    @Override
+                    public void run() {
+                        ChainEvents.stopAutomaticBlast(context.getServerHandler().player);
+                    }
+                });
+            }
+            return null;
+        }
+    }
+
     public static class ConfigRequestHandler implements IMessageHandler<ConfigRequestMessage, IMessage> {
         @Override
         public IMessage onMessage(final ConfigRequestMessage message, MessageContext context) {
@@ -498,7 +662,8 @@ public final class NetworkHandler {
                 net.minecraft.client.Minecraft.getMinecraft().addScheduledTask(new Runnable() {
                     @Override
                     public void run() {
-                        VeinMinerPlusClient.updateChainProgress(message.sequence, message.active, message.count);
+                        VeinMinerPlusClient.updateChainProgress(message.sequence, message.active, message.count,
+                                message.itemCount);
                     }
                 });
             }

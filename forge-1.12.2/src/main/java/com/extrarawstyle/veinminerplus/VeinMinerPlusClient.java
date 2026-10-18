@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Set;
 
 import org.lwjgl.input.Keyboard;
+import org.lwjgl.input.Mouse;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Gui;
@@ -68,12 +69,16 @@ public final class VeinMinerPlusClient {
     private static final int LOW_TPS_NOTICE_DISPLAY_TICKS = 200;
     private static boolean keyStateSent;
     private static boolean bypassAeStorageSent;
+    private static boolean blastTargetChordHeld;
+    private static boolean blastTargetKeySuppressed;
+    private static ChainMode pendingBlastTargetMode;
     private static boolean registered;
     private static VeinMinerConfigScreen whitelistSelectionScreen;
     private static VeinMinerConfigScreen pendingWhitelistSelectionReturn;
     private static boolean whitelistSelectionActive;
     private static boolean blacklistSelection;
-    private static int chainProgressCount;
+    private static long chainProgressCount;
+    private static long chainProgressItemCount;
     private static boolean chainProgressVisible;
     private static int chainProgressHideTicks;
     private static long lastProgressSequence = -1L;
@@ -94,6 +99,9 @@ public final class VeinMinerPlusClient {
                 lastProgressSequence = -1;
                 keyStateSent = false;
                 bypassAeStorageSent = false;
+                blastTargetChordHeld = false;
+                blastTargetKeySuppressed = false;
+                pendingBlastTargetMode = null;
                 whitelistSelectionScreen = null;
                 pendingWhitelistSelectionReturn = null;
                 whitelistSelectionActive = false;
@@ -335,6 +343,19 @@ public final class VeinMinerPlusClient {
         estimatedFaceAxis = null;
     }
 
+    static void openBlastTargetScreen(int modeId, long target) {
+        if (pendingBlastTargetMode == null || pendingBlastTargetMode.id() != modeId) {
+            return;
+        }
+        ChainMode mode = pendingBlastTargetMode;
+        pendingBlastTargetMode = null;
+        Minecraft minecraft = Minecraft.getMinecraft();
+        if (mode.isBlast() && target >= 0L && minecraft.player != null && minecraft.world != null
+                && minecraft.currentScreen == null) {
+            minecraft.displayGuiScreen(new BlastDropTargetScreen(mode, target));
+        }
+    }
+
     static void setClientMode(ChainMode mode) {
         clientMode = mode;
     }
@@ -348,7 +369,7 @@ public final class VeinMinerPlusClient {
         lowTpsRadiusNoticeTicks = LOW_TPS_NOTICE_DISPLAY_TICKS;
     }
 
-    static void updateChainProgress(long sequence, boolean active, int count) {
+    static void updateChainProgress(long sequence, boolean active, long count, long itemCount) {
         // Netty preserves channel order, but scheduled client tasks can still
         // be interleaved with other work. Never let an older packet overwrite
         // the newest visible total.
@@ -356,7 +377,8 @@ public final class VeinMinerPlusClient {
             return;
         }
         lastProgressSequence = sequence;
-        chainProgressCount = Math.max(0, count);
+        chainProgressCount = Math.max(0L, count);
+        chainProgressItemCount = Math.max(0L, itemCount);
         if (active) {
             chainProgressVisible = chainProgressCount > 0;
             chainProgressHideTicks = 0;
@@ -372,6 +394,7 @@ public final class VeinMinerPlusClient {
 
     static void clearChainProgress() {
         chainProgressCount = 0;
+        chainProgressItemCount = 0L;
         chainProgressVisible = false;
         chainProgressHideTicks = 0;
     }
@@ -383,12 +406,12 @@ public final class VeinMinerPlusClient {
             return;
         }
         String text = net.minecraft.client.resources.I18n.format("message.veinminerplus.progress",
-                Integer.valueOf(chainProgressCount));
+                Long.valueOf(chainProgressCount), Long.valueOf(chainProgressItemCount));
         int width = minecraft.fontRenderer.getStringWidth(text);
-        // Reserve room for the configured maximum count so the box and text do
-        // not jump horizontally when the counter grows from one to two digits.
+        // Reserve room for both counters so the box and text do not jump
+        // horizontally when a counter grows from one to two digits.
         String maxText = net.minecraft.client.resources.I18n.format("message.veinminerplus.progress",
-                Integer.valueOf(99999));
+                Integer.valueOf(99999), Long.valueOf(99999L));
         int boxWidth = Math.max(width, minecraft.fontRenderer.getStringWidth(maxText));
         int x = (resolution.getScaledWidth() - boxWidth) / 2;
         int textX = x + (boxWidth - width) / 2;
@@ -445,8 +468,26 @@ public final class VeinMinerPlusClient {
 
     static void syncKeyState() {
         Minecraft minecraft = Minecraft.getMinecraft();
+        boolean chainDown = isChainKeyPhysicallyDown();
+        boolean chord = chainDown && GuiScreen.isCtrlKeyDown() && GuiScreen.isShiftKeyDown();
+        if (!chainDown) {
+            blastTargetKeySuppressed = false;
+        }
+        if (!chord) {
+            blastTargetChordHeld = false;
+        } else if (!blastTargetChordHeld) {
+            blastTargetChordHeld = true;
+            if (minecraft.player != null && minecraft.world != null && minecraft.currentScreen == null
+                    && !whitelistSelectionActive && clientMode.isBlast() && pendingBlastTargetMode == null) {
+                blastTargetKeySuppressed = true;
+                releaseKeyState();
+                pendingBlastTargetMode = clientMode;
+                NetworkHandler.requestBlastTarget(clientMode);
+            }
+        }
         boolean held = minecraft.player != null && minecraft.world != null && minecraft.currentScreen == null
-                && CHAIN_KEY.isKeyDown();
+                && CHAIN_KEY.isKeyDown() && !(clientMode.isBlast() && chord) && !blastTargetKeySuppressed
+                && pendingBlastTargetMode == null;
         boolean bypassAeStorage = held && (AE_STORAGE_BYPASS_KEY.isKeyDown()
                 || (AE_STORAGE_BYPASS_KEY.getKeyCode() == Keyboard.KEY_LSHIFT
                         && Keyboard.isKeyDown(Keyboard.KEY_RSHIFT)));
@@ -455,6 +496,11 @@ public final class VeinMinerPlusClient {
             keyStateSent = held;
             bypassAeStorageSent = bypassAeStorage;
         }
+    }
+
+    private static boolean isChainKeyPhysicallyDown() {
+        int key = CHAIN_KEY.getKeyCode();
+        return key > 0 ? Keyboard.isKeyDown(key) : key < 0 && Mouse.isButtonDown(key + 100);
     }
 
     static void releaseKeyState() {
@@ -468,18 +514,19 @@ public final class VeinMinerPlusClient {
     static boolean isModeSelectorOpen() {
         Minecraft minecraft = Minecraft.getMinecraft();
         return minecraft.player != null && minecraft.world != null && minecraft.currentScreen == null
-                && CHAIN_KEY.isKeyDown() && GuiScreen.isShiftKeyDown();
+                && CHAIN_KEY.isKeyDown() && GuiScreen.isShiftKeyDown() && !GuiScreen.isCtrlKeyDown()
+                && !blastTargetKeySuppressed && pendingBlastTargetMode == null;
     }
 
     static void renderModeMenu() {
         Minecraft minecraft = Minecraft.getMinecraft();
         if (minecraft.player == null || minecraft.world == null || minecraft.currentScreen != null
-                || !CHAIN_KEY.isKeyDown()) {
+                || !CHAIN_KEY.isKeyDown() || blastTargetKeySuppressed || pendingBlastTargetMode != null) {
             return;
         }
         updateEstimatedChainCount(minecraft);
         String text;
-        if (GuiScreen.isShiftKeyDown()) {
+        if (GuiScreen.isShiftKeyDown() && !GuiScreen.isCtrlKeyDown()) {
             text = "";
             for (ChainMode mode : ChainMode.values()) {
                 String line = (mode == clientMode ? TextFormatting.YELLOW : TextFormatting.WHITE)
@@ -504,7 +551,7 @@ public final class VeinMinerPlusClient {
             Gui.drawRect(3, 3, 4, bottom, 0xFF8FAFA2);
             Gui.drawRect(right - 1, 3, right, bottom, 0xFF8FAFA2);
             Gui.drawRect(4, 4, 6, bottom - 1, 0xFFE1BA6B);
-            if (GuiScreen.isShiftKeyDown()) {
+            if (GuiScreen.isShiftKeyDown() && !GuiScreen.isCtrlKeyDown()) {
                 int selected = clientMode.ordinal();
                 Gui.drawRect(6, 5 + selected * 10, right - 2, 15 + selected * 10, 0x80536C5E);
             }

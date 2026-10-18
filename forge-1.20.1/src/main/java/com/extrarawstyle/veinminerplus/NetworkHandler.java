@@ -14,7 +14,7 @@ import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.simple.SimpleChannel;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "7";
+    private static final String PROTOCOL_VERSION = "9";
     static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -66,6 +66,29 @@ public final class NetworkHandler {
                 (payload, buffer) -> buffer.writeUtf(payload.blockBlacklist(), MAX_CONFIG_SNAPSHOT_TEXT_LENGTH),
                 buffer -> new BlacklistSyncPayload(buffer.readUtf(MAX_CONFIG_SNAPSHOT_TEXT_LENGTH)),
                 NetworkHandler::handleBlacklistSync, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(packetId++, BlastDropTargetRequestPayload.class,
+                (payload, buffer) -> buffer.writeVarInt(payload.mode()),
+                buffer -> new BlastDropTargetRequestPayload(buffer.readVarInt()),
+                NetworkHandler::handleBlastDropTargetRequest, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(packetId++, BlastDropTargetSnapshotPayload.class,
+                (payload, buffer) -> {
+                    buffer.writeVarInt(payload.mode());
+                    buffer.writeLong(payload.target());
+                },
+                buffer -> new BlastDropTargetSnapshotPayload(buffer.readVarInt(), buffer.readLong()),
+                NetworkHandler::handleBlastDropTargetSnapshot, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(packetId++, BlastDropTargetUpdatePayload.class,
+                (payload, buffer) -> {
+                    buffer.writeVarInt(payload.mode());
+                    buffer.writeLong(payload.target());
+                },
+                buffer -> new BlastDropTargetUpdatePayload(buffer.readVarInt(), buffer.readLong()),
+                NetworkHandler::handleBlastDropTargetUpdate, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(packetId++, BlastStopPayload.class,
+                (payload, buffer) -> {
+                },
+                buffer -> new BlastStopPayload(),
+                NetworkHandler::handleBlastStop, Optional.of(NetworkDirection.PLAY_TO_SERVER));
     }
 
     static void sendKeyState(boolean held, boolean bypassAeStorage) {
@@ -74,6 +97,18 @@ public final class NetworkHandler {
 
     static void sendModeChange(ChainMode mode) {
         CHANNEL.sendToServer(new ModeChangePayload(mode.id()));
+    }
+
+    static void requestBlastDropTarget(ChainMode mode) {
+        CHANNEL.sendToServer(new BlastDropTargetRequestPayload(mode.id()));
+    }
+
+    static void sendBlastDropTargetUpdate(ChainMode mode, long target) {
+        CHANNEL.sendToServer(new BlastDropTargetUpdatePayload(mode.id(), target));
+    }
+
+    static void sendBlastStop() {
+        CHANNEL.sendToServer(new BlastStopPayload());
     }
 
     static void openConfigScreen(ServerPlayer player) {
@@ -120,6 +155,56 @@ public final class NetworkHandler {
             ServerPlayer player = context.getSender();
             if (player != null) {
                 ChainEvents.setMode(player, payload.mode());
+            }
+        });
+        context.setPacketHandled(true);
+    }
+
+    private static void handleBlastDropTargetRequest(BlastDropTargetRequestPayload payload,
+            Supplier<NetworkEvent.Context> supplier) {
+        NetworkEvent.Context context = supplier.get();
+        context.enqueueWork(() -> {
+            ServerPlayer player = context.getSender();
+            ChainMode mode = ChainMode.fromOrdinal(payload.mode());
+            if (player != null && mode.isBlast()) {
+                ChainEvents.stopAutomaticBlast(player);
+                CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
+                        new BlastDropTargetSnapshotPayload(mode.id(), BlastDropSettings.getTarget(player, mode)));
+            }
+        });
+        context.setPacketHandled(true);
+    }
+
+    private static void handleBlastDropTargetSnapshot(BlastDropTargetSnapshotPayload payload,
+            Supplier<NetworkEvent.Context> supplier) {
+        NetworkEvent.Context context = supplier.get();
+        context.enqueueWork(() -> VeinMinerPlusClient.openBlastDropTargetScreen(
+                ChainMode.fromOrdinal(payload.mode()), payload.target()));
+        context.setPacketHandled(true);
+    }
+
+    private static void handleBlastDropTargetUpdate(BlastDropTargetUpdatePayload payload,
+            Supplier<NetworkEvent.Context> supplier) {
+        NetworkEvent.Context context = supplier.get();
+        context.enqueueWork(() -> {
+            ServerPlayer player = context.getSender();
+            ChainMode mode = ChainMode.fromOrdinal(payload.mode());
+            if (player != null && mode.isBlast() && payload.target() >= 0) {
+                BlastDropSettings.setTarget(player, mode, payload.target());
+                player.displayClientMessage(Component.translatable(
+                        "message.veinminerplus.blast_target_saved",
+                        Component.translatable(mode.translationKey()), payload.target()), true);
+            }
+        });
+        context.setPacketHandled(true);
+    }
+
+    private static void handleBlastStop(BlastStopPayload payload, Supplier<NetworkEvent.Context> supplier) {
+        NetworkEvent.Context context = supplier.get();
+        context.enqueueWork(() -> {
+            ServerPlayer player = context.getSender();
+            if (player != null) {
+                ChainEvents.stopAutomaticBlast(player);
             }
         });
         context.setPacketHandled(true);
@@ -200,6 +285,18 @@ public final class NetworkHandler {
     }
 
     private record BlacklistSyncPayload(String blockBlacklist) {
+    }
+
+    private record BlastDropTargetRequestPayload(int mode) {
+    }
+
+    private record BlastDropTargetSnapshotPayload(int mode, long target) {
+    }
+
+    private record BlastDropTargetUpdatePayload(int mode, long target) {
+    }
+
+    private record BlastStopPayload() {
     }
 
     public record ConfigSnapshotPayload(int maxNormalBlocks, int maxNormalBlocksPerTick,

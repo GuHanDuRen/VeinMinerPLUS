@@ -3,6 +3,7 @@ package com.extrarawstyle.veinminerplus;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -10,6 +11,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -18,8 +20,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.zip.ZipFile;
 
+import com.mojang.authlib.GameProfile;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import net.minecraft.block.Block;
@@ -29,16 +33,22 @@ import net.minecraft.command.CommandHandler;
 import net.minecraft.command.ICommand;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.command.WrongUsageException;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Bootstrap;
+import net.minecraft.init.Items;
 import net.minecraft.item.EnumDyeColor;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.text.ITextComponent;
 import net.minecraft.util.text.TextComponentTranslation;
+import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
+import net.minecraft.world.storage.WorldInfo;
 import net.minecraftforge.fml.relauncher.FMLInjectionData;
 import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
 import net.minecraftforge.fml.relauncher.Side;
@@ -62,12 +72,17 @@ public final class CompatibilityRegression {
         packets();
         optionalAe();
         config();
+        dropCounts();
+        blastTargetInput();
+        blastTargets();
         blacklist();
         lateOreRegistration();
         for (String argument : arguments) {
             aeApi(new File(argument));
         }
-        System.out.println("Compatibility regression passed: key state, distinct rule packets and length limits, "
+        System.out.println("Compatibility regression passed: key state, progress packets/drop counts, "
+                + "k/K target input, per-player/per-mode blast targets, persistence, quota stops and wheel-stop packets, "
+                + "distinct rule packets and length limits, "
                 + "config persistence, debug command/permissions/completion, blacklist precedence/cache invalidation, "
                 + "metadata, late ore registration, "
                 + "client sync, absent AE isolation.");
@@ -91,6 +106,90 @@ public final class CompatibilityRegression {
                     buffer.release();
                 }
             }
+        }
+        for (boolean active : new boolean[] { false, true }) {
+            for (long itemCount : new long[] { -1L, 0L, 73L, (long) Integer.MAX_VALUE + 12L, Long.MAX_VALUE }) {
+                ByteBuf buffer = Unpooled.buffer();
+                try {
+                    boolean legacy = itemCount < 0L;
+                    if (legacy) {
+                        buffer.writeBoolean(active).writeInt(123).writeLong(9876L);
+                    } else {
+                        new NetworkHandler.ProgressMessage(active, 123, 9876L, itemCount).toBytes(buffer);
+                    }
+                    require(buffer.readableBytes() == (legacy ? 13 : 25),
+                            "Progress packet lost a counter or sequence");
+                    require(buffer.getBoolean(0) == active
+                            && (legacy ? buffer.getInt(1) == 123 && buffer.getLong(5) == 9876L
+                                    : buffer.getLong(1) == 123L && buffer.getLong(9) == 9876L),
+                            "Progress packet changed field positions");
+                    NetworkHandler.ProgressMessage decoded = new NetworkHandler.ProgressMessage();
+                    decoded.fromBytes(buffer);
+                    for (Object[] expected : new Object[][] {
+                            { "active", Boolean.valueOf(active) }, { "count", Long.valueOf(123L) },
+                            { "itemCount", Long.valueOf(legacy ? 0L : itemCount) },
+                            { "sequence", Long.valueOf(9876L) } }) {
+                        Field value = NetworkHandler.ProgressMessage.class.getDeclaredField((String) expected[0]);
+                        value.setAccessible(true);
+                        require(expected[1].equals(value.get(decoded)),
+                                "Progress field did not round-trip: " + expected[0]);
+                    }
+                    require(!buffer.isReadable(), "Progress packet left unread fields");
+                } finally {
+                    buffer.release();
+                }
+            }
+        }
+        for (ChainMode mode : ChainMode.values()) {
+            if (!mode.isBlast()) {
+                continue;
+            }
+            for (long target : new long[] { 0L, 64L, (long) Integer.MAX_VALUE + 12L, Long.MAX_VALUE }) {
+                ByteBuf packet = Unpooled.buffer();
+                try {
+                    new NetworkHandler.BlastTargetRequestMessage(mode.id()).toBytes(packet);
+                    NetworkHandler.BlastTargetRequestMessage request = new NetworkHandler.BlastTargetRequestMessage();
+                    request.fromBytes(packet);
+                    require(request.mode == mode.id() && !packet.isReadable(), "Blast request did not round-trip");
+                    packet.clear();
+                    new NetworkHandler.BlastTargetSnapshotMessage(mode.id(), target).toBytes(packet);
+                    NetworkHandler.BlastTargetSnapshotMessage snapshot =
+                            new NetworkHandler.BlastTargetSnapshotMessage();
+                    snapshot.fromBytes(packet);
+                    require(snapshot.mode == mode.id() && snapshot.target == target && !packet.isReadable(),
+                            "Blast snapshot did not round-trip");
+                    packet.clear();
+                    new NetworkHandler.BlastTargetUpdateMessage(mode.id(), target).toBytes(packet);
+                    NetworkHandler.BlastTargetUpdateMessage update = new NetworkHandler.BlastTargetUpdateMessage();
+                    update.fromBytes(packet);
+                    require(update.mode == mode.id() && update.target == target && !packet.isReadable(),
+                            "Blast update did not round-trip");
+                } finally {
+                    packet.release();
+                }
+            }
+        }
+        ByteBuf stopPacket = Unpooled.buffer();
+        try {
+            new NetworkHandler.BlastStopMessage().toBytes(stopPacket);
+            require(stopPacket.readableBytes() == 0, "Blast stop packet should be empty");
+            new NetworkHandler.BlastStopMessage().fromBytes(stopPacket);
+            require(!stopPacket.isReadable(), "Blast stop packet left unread fields");
+        } finally {
+            stopPacket.release();
+        }
+        ByteBuf largeProgress = Unpooled.buffer();
+        try {
+            new NetworkHandler.ProgressMessage(true, (long) Integer.MAX_VALUE + 17L, 9L, Long.MAX_VALUE)
+                    .toBytes(largeProgress);
+            NetworkHandler.ProgressMessage decoded = new NetworkHandler.ProgressMessage();
+            decoded.fromBytes(largeProgress);
+            Field count = NetworkHandler.ProgressMessage.class.getDeclaredField("count");
+            count.setAccessible(true);
+            require(count.getLong(decoded) == (long) Integer.MAX_VALUE + 17L,
+                    "Long-running blast block count overflowed an integer");
+        } finally {
+            largeProgress.release();
         }
         List<String> rules = new ArrayList<String>();
         for (int index = 0; index < Config.MAX_WHITELIST_ENTRIES; index++) {
@@ -149,6 +248,221 @@ public final class CompatibilityRegression {
         } finally {
             buffer.release();
         }
+    }
+
+    private static void dropCounts() throws Exception {
+        Class<?> type = Class.forName(ChainEvents.class.getName() + "$DropBuffer");
+        Constructor<?> constructor = type.getDeclaredConstructor(boolean.class);
+        constructor.setAccessible(true);
+        Object drops = constructor.newInstance(true);
+        Method add = type.getDeclaredMethod("add", ItemStack.class);
+        add.setAccessible(true);
+        Method addExperience = type.getDeclaredMethod("addExperience", int.class);
+        addExperience.setAccessible(true);
+        Field count = type.getDeclaredField("itemCount");
+        count.setAccessible(true);
+        Field storedItems = type.getDeclaredField("items");
+        storedItems.setAccessible(true);
+        require(count.getLong(drops) == 0L, "New chain already has item drops");
+        add.invoke(drops, new Object[] { null });
+        add.invoke(drops, ItemStack.EMPTY);
+        require(count.getLong(drops) == 0L, "Empty stacks changed the drop count");
+        ItemStack original = new ItemStack(Blocks.STONE, 40);
+        add.invoke(drops, original);
+        original.setCount(1);
+        add.invoke(drops, new ItemStack(Blocks.STONE, 30));
+        add.invoke(drops, new ItemStack(Blocks.DIRT, 3));
+        @SuppressWarnings("unchecked")
+        List<ItemStack> items = (List<ItemStack>) storedItems.get(drops);
+        require(count.getLong(drops) == 73L && items.size() == 3
+                && items.get(0).getCount() == 64 && items.get(1).getCount() == 6
+                && items.get(2).getCount() == 3, "Drop total counted stacks or lost merged item units");
+        addExperience.invoke(drops, 64);
+        require(count.getLong(drops) == 73L, "Experience was counted as item drops");
+        items.get(0).setCount(0);
+        items.clear();
+        require(count.getLong(drops) == 73L, "Storage routing or clearing changed the cumulative count");
+        add.invoke(drops, new ItemStack(Blocks.DIRT, 2));
+        require(count.getLong(drops) == 75L, "Cleared drop buffer restarted the total");
+        count.setLong(drops, Integer.MAX_VALUE);
+        add.invoke(drops, new ItemStack(Blocks.DIRT, 2));
+        require(count.getLong(drops) == (long) Integer.MAX_VALUE + 2L, "Item drop total overflowed an integer");
+    }
+
+    private static void blastTargetInput() {
+        for (Object[] entry : new Object[][] {
+                { "0", 0L }, { "0k", 0L }, { "0K", 0L }, { "0m", 0L }, { "0M", 0L }, { "20", 20L },
+                { "20k", 20000L }, { "20K", 20000L }, { "20m", 20000000L }, { "20M", 20000000L },
+                { "1m", 1000000L }, { "00020", 20L }, { "00020k", 20000L }, { "00020m", 20000000L },
+                { "000", 0L }, { "9223372036854775807", Long.MAX_VALUE },
+                { "9223372036854775k", 9223372036854775000L },
+                { "9223372036854775K", 9223372036854775000L },
+                { "9223372036854m", 9223372036854000000L } }) {
+            require(BlastDropSettings.parseTarget((String) entry[0]) == ((Long) entry[1]).longValue(),
+                    "Valid blast target input failed: " + entry[0]);
+        }
+        for (String invalid : new String[] {
+                "", "k", "K", "m", "M", "20kk", "20k0", "20mm", "20m0", "k20", "m20", "-1", "-20k",
+                "+20k", "1.5", "1.5k", "1.5m", " 20k", "20k ", "20 k", "9223372036854775808",
+                "9223372036854776k", "9223372036854776K", "9223372036855m",
+                "9223372036854775808k", "9223372036854775808m" }) {
+            require(BlastDropSettings.parseTarget(invalid) == -1L, "Invalid blast target was accepted: " + invalid);
+        }
+    }
+
+    private static void blastTargets() throws Exception {
+        EntityPlayerMP player = testPlayer();
+        EntityPlayerMP other = testPlayer();
+        for (ChainMode mode : ChainMode.values()) {
+            if (mode.isBlast()) {
+                require(BlastDropSettings.getTarget(player, mode) == 0L, "New blast target must preserve hold mode");
+                BlastDropSettings.setTarget(player, mode, mode.id() * 10L);
+                require(BlastDropSettings.getTarget(other, mode) == 0L, "Blast targets leaked between players");
+            } else {
+                expectInvalid(() -> BlastDropSettings.setTarget(player, mode, 1L));
+            }
+        }
+        expectInvalid(() -> BlastDropSettings.setTarget(player, ChainMode.BLAST_SAME, -1L));
+        for (ChainMode mode : ChainMode.values()) {
+            if (mode.isBlast()) {
+                require(BlastDropSettings.getTarget(player, mode) == mode.id() * 10L,
+                        "Saving one blast mode changed another");
+            }
+        }
+        BlastDropSettings.setTarget(player, ChainMode.BLAST_SAME, Long.MAX_VALUE);
+        NBTTagCompound saved = player.getEntityData().copy();
+        EntityPlayerMP reloaded = testPlayer();
+        reloaded.getEntityData().merge(saved);
+        require(BlastDropSettings.getTarget(reloaded, ChainMode.BLAST_SAME) == Long.MAX_VALUE,
+                "Long target was not stored in player NBT");
+        player.getEntityData().setString("unrelated", "original");
+        other.getEntityData().setString("unrelated", "new");
+        BlastDropSettings.copy(player, other);
+        require(BlastDropSettings.getTarget(other, ChainMode.BLAST_LOGS) == 60L
+                && "new".equals(other.getEntityData().getString("unrelated")),
+                "Respawn lost blast targets or copied unrelated player data");
+        BlastDropSettings.setTarget(other, ChainMode.BLAST_LOGS, 0L);
+        require(BlastDropSettings.getTarget(player, ChainMode.BLAST_LOGS) == 60L,
+                "Cloned settings share mutable NBT");
+
+        ItemStack tool = new ItemStack(Items.DIAMOND_PICKAXE);
+        Class<?> jobType = Class.forName(ChainEvents.class.getName() + "$ChainJob");
+        Class<?> dropsType = Class.forName(ChainEvents.class.getName() + "$DropBuffer");
+        Object job = allocate(jobType);
+        Constructor<?> dropsConstructor = dropsType.getDeclaredConstructor(boolean.class);
+        dropsConstructor.setAccessible(true);
+        Object drops = dropsConstructor.newInstance(true);
+        setField(job, "player", player);
+        setField(job, "drops", drops);
+        setField(job, "dropTarget", Long.valueOf(4L));
+        setField(job, "toolSlot", Integer.valueOf(0));
+        player.inventory.setInventorySlotContents(0, tool);
+        Method continueJob = jobType.getDeclaredMethod("canContinue");
+        Method reached = jobType.getDeclaredMethod("targetReached");
+        Method toolUnchanged = jobType.getDeclaredMethod("isToolSlotUnchanged");
+        continueJob.setAccessible(true);
+        reached.setAccessible(true);
+        toolUnchanged.setAccessible(true);
+        require(Boolean.TRUE.equals(continueJob.invoke(job)), "Key release stopped a targeted blast");
+        setField(drops, "itemCount", Long.valueOf(3L));
+        require(Boolean.FALSE.equals(reached.invoke(job)), "Blast stopped below its drop target");
+        for (long count : new long[] { 4L, 7L, Long.MAX_VALUE }) {
+            setField(drops, "itemCount", Long.valueOf(count));
+            require(Boolean.TRUE.equals(reached.invoke(job)), "Blast did not stop at or above its drop target");
+        }
+        require(Boolean.TRUE.equals(toolUnchanged.invoke(job)), "Unchanged held tool stopped blasting");
+        tool.setItemDamage(40);
+        require(Boolean.TRUE.equals(toolUnchanged.invoke(job)), "Durability wear stopped an automatic blast");
+        tool.setTagCompound(new NBTTagCompound());
+        tool.getTagCompound().setInteger("energy", 5000);
+        require(Boolean.TRUE.equals(toolUnchanged.invoke(job)), "Tool energy state stopped an automatic blast");
+        tool.getTagCompound().setInteger("energy", 4000);
+        require(Boolean.TRUE.equals(toolUnchanged.invoke(job)), "Tool energy consumption stopped blasting");
+        player.inventory.setInventorySlotContents(0, tool.copy());
+        require(Boolean.TRUE.equals(toolUnchanged.invoke(job)), "Identical tool replacement stopped auto blasting");
+        player.inventory.setInventorySlotContents(0, new ItemStack(Items.IRON_PICKAXE));
+        require(Boolean.TRUE.equals(toolUnchanged.invoke(job)), "Changing held item type stopped auto blasting");
+        player.inventory.setInventorySlotContents(0, tool);
+        tool.setCount(2);
+        require(Boolean.TRUE.equals(toolUnchanged.invoke(job)), "Changing held stack count stopped auto blasting");
+        tool.setCount(1);
+        player.inventory.currentItem = 1;
+        require(Boolean.TRUE.equals(toolUnchanged.invoke(job)), "Changing hotbar slot stopped auto blasting");
+        player.inventory.currentItem = 0;
+        player.inventory.setInventorySlotContents(0, ItemStack.EMPTY);
+        require(Boolean.TRUE.equals(toolUnchanged.invoke(job)), "Empty held slot stopped auto blasting");
+        setField(job, "dropTarget", Long.valueOf(0L));
+        require(Boolean.FALSE.equals(continueJob.invoke(job)) && Boolean.FALSE.equals(reached.invoke(job)),
+                "Zero target did not preserve release-to-stop behavior");
+        player.inventory.setInventorySlotContents(0, new ItemStack(Items.IRON_PICKAXE));
+        require(Boolean.TRUE.equals(toolUnchanged.invoke(job)), "Zero target lost same-slot tool refill behavior");
+        player.inventory.currentItem = 1;
+        require(Boolean.FALSE.equals(toolUnchanged.invoke(job)), "Zero target lost its original selected-slot guard");
+        player.inventory.currentItem = 0;
+        Field heldField = ChainEvents.class.getDeclaredField("HELD_KEYS");
+        heldField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Set<UUID> held = (Set<UUID>) heldField.get(null);
+        held.add(player.getUniqueID());
+        try {
+            require(Boolean.TRUE.equals(continueJob.invoke(job)), "Zero target did not allow held-key blasting");
+        } finally {
+            held.remove(player.getUniqueID());
+        }
+
+        WorldServer emptyWorld = (WorldServer) allocate(WorldServer.class);
+        Field worldInfo = World.class.getDeclaredField("worldInfo");
+        worldInfo.setAccessible(true);
+        worldInfo.set(emptyWorld, new WorldInfo(new NBTTagCompound()));
+        player.world = emptyWorld;
+        setField(job, "world", emptyWorld);
+        setField(job, "mode", ChainMode.BLAST_ANY);
+        setField(job, "targetBlock", Blocks.STONE);
+        setField(job, "frontier", new ArrayDeque<Object>());
+        setField(job, "dropTarget", Long.valueOf(4L));
+        Field jobsField = ChainEvents.class.getDeclaredField("ACTIVE_JOBS");
+        jobsField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<UUID, Object> jobs = (Map<UUID, Object>) jobsField.get(null);
+        Field finished = jobType.getDeclaredField("finished");
+        finished.setAccessible(true);
+        jobs.put(player.getUniqueID(), job);
+        ChainEvents.stopAutomaticBlast(player);
+        require(finished.getBoolean(job) && !jobs.containsKey(player.getUniqueID()),
+                "Wheel stop did not finish and remove the player's automatic blast");
+        setField(job, "finished", Boolean.FALSE);
+        setField(job, "dropTarget", Long.valueOf(0L));
+        jobs.put(player.getUniqueID(), job);
+        try {
+            ChainEvents.stopAutomaticBlast(player);
+            require(!finished.getBoolean(job) && jobs.get(player.getUniqueID()) == job,
+                    "Wheel stop changed a zero-target held-key blast");
+        } finally {
+            jobs.remove(player.getUniqueID());
+        }
+    }
+
+    private static EntityPlayerMP testPlayer() throws Exception {
+        EntityPlayerMP player = (EntityPlayerMP) allocate(EntityPlayerMP.class);
+        player.setUniqueId(UUID.randomUUID());
+        player.inventory = new InventoryPlayer(player);
+        Field profile = EntityPlayer.class.getDeclaredField("gameProfile");
+        profile.setAccessible(true);
+        profile.set(player, new GameProfile(player.getUniqueID(), "blast-regression"));
+        return player;
+    }
+
+    private static Object allocate(Class<?> type) throws Exception {
+        Class<?> unsafeType = Class.forName("sun.misc.Unsafe");
+        Field instance = unsafeType.getDeclaredField("theUnsafe");
+        instance.setAccessible(true);
+        return unsafeType.getMethod("allocateInstance", Class.class).invoke(instance.get(null), type);
+    }
+
+    private static void setField(Object instance, String name, Object value) throws Exception {
+        Field field = instance.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(instance, value);
     }
 
     private static void config() throws Exception {

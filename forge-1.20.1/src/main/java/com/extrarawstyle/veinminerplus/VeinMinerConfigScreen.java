@@ -18,16 +18,15 @@ public final class VeinMinerConfigScreen extends Screen {
     private static final int WHITELIST_ROW_HEIGHT = 22;
     private static final int CONTROL_HEIGHT = 20;
     private static final int SECTION_HEADER_HEIGHT = 20;
-    private static final int WHITELIST_VISIBLE_ROWS = 5;
+    private static final int WHITELIST_VISIBLE_ROWS = 3;
     private static final int WHITELIST_MAX_ROWS = Config.MAX_WHITELIST_ENTRIES + 1;
     private static final int WHITELIST_CONTROL_GAP = 4;
     private static final int WHITELIST_CONTROL_WIDTH = 20;
-    private static final int PANEL_COLOR = 0xF018242D;
-    private static final int PANEL_BORDER_COLOR = 0xFF52636B;
-    private static final int HEADER_COLOR = 0xFF1D3039;
-    private static final int ACCENT_COLOR = 0xFF9AB4AB;
-    private static final int TEXT_COLOR = 0xFFE5EEF2;
-    private static final int MUTED_TEXT_COLOR = 0xFF96ADB7;
+    private static final int BACKGROUND_COLOR = 0x99000000;
+    private static final int TEXT_COLOR = 0xFFFFFFFF;
+    private static final int MUTED_TEXT_COLOR = 0xFFA0A0A0;
+    private static final int SCROLL_TRACK_COLOR = 0xFF3A3A3A;
+    private static final int SCROLL_THUMB_COLOR = 0xFFB0B0B0;
 
     private final NetworkHandler.ConfigSnapshotPayload initial;
     private final List<LabeledField> fields = new ArrayList<>();
@@ -51,6 +50,8 @@ public final class VeinMinerConfigScreen extends Screen {
     private Button doneButton;
     private double scrollOffset;
     private int maxScroll;
+    private boolean draggingScrollbar;
+    private int scrollbarGrabOffset;
     private int viewportLeft;
     private int viewportTop;
     private int viewportRight;
@@ -144,7 +145,7 @@ public final class VeinMinerConfigScreen extends Screen {
             manhattan = !manhattan;
             button.setMessage(toggleText("screen.veinminerplus.config.manhattan", manhattan));
         }).bounds(compactGrid ? secondX : contentX,
-                compactGrid ? blastRowTwo : blastRowOne + rowHeight * 3, cellWidth, 20).build(StyledButton::new),
+                compactGrid ? blastRowTwo : blastRowOne + rowHeight * 3, cellWidth, 20).build(),
                 compactGrid ? blastRowTwo : blastRowOne + rowHeight * 3);
         helpAreas.add(new HelpArea(compactGrid ? secondX : contentX,
                  compactGrid ? blastRowTwo : blastRowOne + rowHeight * 3, cellWidth, 20,
@@ -160,7 +161,7 @@ public final class VeinMinerConfigScreen extends Screen {
             autoReduceRadius = !autoReduceRadius;
             button.setMessage(toggleText("screen.veinminerplus.config.auto_radius", autoReduceRadius));
         }).bounds(compactGrid ? secondX : contentX,
-                compactGrid ? performanceRow : performanceRow + rowHeight, cellWidth, 20).build(StyledButton::new),
+                compactGrid ? performanceRow : performanceRow + rowHeight, cellWidth, 20).build(),
                 compactGrid ? performanceRow : performanceRow + rowHeight);
         helpAreas.add(new HelpArea(compactGrid ? secondX : contentX,
                 compactGrid ? performanceRow : performanceRow + rowHeight, cellWidth, 20,
@@ -170,14 +171,14 @@ public final class VeinMinerConfigScreen extends Screen {
         consumeHungerButton = addContentButton(Button.builder(toggleText("screen.veinminerplus.config.consume_hunger", consumeHunger), button -> {
             consumeHunger = !consumeHunger;
             button.setMessage(toggleText("screen.veinminerplus.config.consume_hunger", consumeHunger));
-        }).bounds(contentX, behaviorRow, cellWidth, 20).build(StyledButton::new), behaviorRow);
+        }).bounds(contentX, behaviorRow, cellWidth, 20).build(), behaviorRow);
         helpAreas.add(new HelpArea(contentX, behaviorRow, cellWidth, 20,
                 "screen.veinminerplus.config.hunger.description"));
         modeButton = addContentButton(Button.builder(modeText(), button -> {
             mode = ChainMode.cycle(mode, 1);
             button.setMessage(modeText());
         }).bounds(compactGrid ? secondX : contentX,
-                compactGrid ? behaviorRow : behaviorRow + rowHeight, cellWidth, 20).build(StyledButton::new),
+                compactGrid ? behaviorRow : behaviorRow + rowHeight, cellWidth, 20).build(),
                 compactGrid ? behaviorRow : behaviorRow + rowHeight);
         helpAreas.add(new HelpArea(compactGrid ? secondX : contentX,
                 compactGrid ? behaviorRow : behaviorRow + rowHeight, cellWidth, 20,
@@ -197,11 +198,11 @@ public final class VeinMinerConfigScreen extends Screen {
         footerTop = height - 26;
         Button resetButton = addRenderableWidget(
                 Button.builder(Component.translatable("screen.veinminerplus.config.reset_defaults"), button -> resetDefaults())
-                        .bounds(footerLeft, footerTop, actionWidth, 20).build(StyledButton::new));
+                        .bounds(footerLeft, footerTop, actionWidth, 20).build());
         doneButton = addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> save())
-                .bounds(footerLeft + actionWidth + footerGap, footerTop, actionWidth, 20).build(StyledButton::new));
+                .bounds(footerLeft + actionWidth + footerGap, footerTop, actionWidth, 20).build());
         Button cancelButton = addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
-                .bounds(footerLeft + (actionWidth + footerGap) * 2, footerTop, actionWidth, 20).build(StyledButton::new));
+                .bounds(footerLeft + (actionWidth + footerGap) * 2, footerTop, actionWidth, 20).build());
         footerRenderables.add(resetButton);
         footerRenderables.add(doneButton);
         footerRenderables.add(cancelButton);
@@ -289,7 +290,9 @@ public final class VeinMinerConfigScreen extends Screen {
     private void addField(String translationKey, int value, int min, int max, int x, int baseY, int cellWidth) {
         int boxWidth = Math.min(84, Math.max(64, cellWidth / 3));
         int boxX = x + cellWidth - boxWidth - 4;
-        EditBox box = new StyledEditBox(boxX, baseY, boxWidth, CONTROL_HEIGHT, Component.translatable(translationKey));
+        EditBox box = new EditBox(font, boxX, baseY, boxWidth, CONTROL_HEIGHT, Component.translatable(translationKey));
+        box.setTextColor(TEXT_COLOR);
+        box.setTextColorUneditable(MUTED_TEXT_COLOR);
         int index = fields.size();
         String draftValue = index < draftValues.size() ? draftValues.get(index) : Integer.toString(value);
         box.setValue(draftValue);
@@ -406,17 +409,89 @@ public final class VeinMinerConfigScreen extends Screen {
             }
             return false;
         }
+        if (button == 0 && beginScrollbarDrag(mouseX, mouseY)) {
+            return true;
+        }
         return insideContentViewport(mouseX, mouseY) && super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (draggingScrollbar) {
+            applyScrollbarDrag(mouseY);
+            return true;
+        }
+        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (draggingScrollbar) {
+            draggingScrollbar = false;
+            return true;
+        }
+        return super.mouseReleased(mouseX, mouseY, button);
+    }
+
+    private ScrollbarGeometry scrollbarGeometry() {
+        if (maxScroll <= 0) {
+            return null;
+        }
+        int trackX = viewportRight + 4;
+        int trackHeight = viewportBottom - viewportTop;
+        int contentHeight = maxScroll + trackHeight;
+        int thumbHeight = Math.max(20, trackHeight * trackHeight / contentHeight);
+        int travel = trackHeight - thumbHeight;
+        int thumbY = viewportTop + (int) Math.round(travel * scrollOffset / maxScroll);
+        return new ScrollbarGeometry(trackX, viewportTop, trackHeight, thumbY, thumbHeight, travel);
+    }
+
+    private boolean beginScrollbarDrag(double mouseX, double mouseY) {
+        ScrollbarGeometry geometry = scrollbarGeometry();
+        if (geometry == null) {
+            return false;
+        }
+        int right = geometry.trackX() + 6;
+        if (mouseX < geometry.trackX() - 2 || mouseX >= right + 2
+                || mouseY < geometry.top() || mouseY >= geometry.top() + geometry.height()) {
+            return false;
+        }
+        int thumbY = geometry.thumbY();
+        if (mouseY >= thumbY && mouseY < thumbY + geometry.thumbHeight()) {
+            scrollbarGrabOffset = (int) mouseY - thumbY;
+        } else {
+            // Jump so the thumb centers on the cursor, like a native scrollbar.
+            scrollbarGrabOffset = geometry.thumbHeight() / 2;
+            applyScrollbarDrag(mouseY);
+        }
+        draggingScrollbar = true;
+        return true;
+    }
+
+    private void applyScrollbarDrag(double mouseY) {
+        ScrollbarGeometry geometry = scrollbarGeometry();
+        if (geometry == null || geometry.travel() <= 0) {
+            return;
+        }
+        double position = Mth.clamp(mouseY - scrollbarGrabOffset - geometry.top(),
+                0.0D, (double) geometry.travel());
+        double next = Mth.clamp(position / geometry.travel() * maxScroll, 0.0D, (double) maxScroll);
+        if (next != scrollOffset) {
+            scrollOffset = next;
+            layoutContentWidgets();
+        }
     }
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics);
-        graphics.fill(0, 0, width, height, 0xA0101820);
-        drawHeader(graphics);
+        graphics.fill(0, 0, width, height, BACKGROUND_COLOR);
+        graphics.drawCenteredString(font, title, width / 2, 15, TEXT_COLOR);
+        graphics.drawCenteredString(font,
+                Component.translatable("screen.veinminerplus.config.subtitle"),
+                width / 2, 28, MUTED_TEXT_COLOR);
 
         graphics.enableScissor(viewportLeft, viewportTop, viewportRight, viewportBottom);
-        drawPanels(graphics);
         for (Renderable renderable : contentRenderables) {
             renderable.render(graphics, mouseX, mouseY, partialTick);
         }
@@ -430,8 +505,6 @@ public final class VeinMinerConfigScreen extends Screen {
         blacklistEditor.drawScrollbar(graphics);
         graphics.disableScissor();
 
-        graphics.fill(panelX, height - 32, panelX + panelWidth, height, 0xED101820);
-        graphics.fill(panelX, height - 32, panelX + panelWidth, height - 31, PANEL_BORDER_COLOR);
         for (Renderable renderable : footerRenderables) {
             renderable.render(graphics, mouseX, mouseY, partialTick);
         }
@@ -451,22 +524,11 @@ public final class VeinMinerConfigScreen extends Screen {
         }
     }
 
-    private void drawPanels(GuiGraphics graphics) {
-        int offset = (int) Math.round(scrollOffset);
-        for (SectionArea section : sections) {
-            int y = section.baseY() - offset;
-            int right = section.x() + section.width();
-            drawFrame(graphics, section.x(), y, section.width(), section.height(), PANEL_COLOR, PANEL_BORDER_COLOR);
-            graphics.fill(section.x() + 1, y + 1, right - 1, y + SECTION_HEADER_HEIGHT - 4, HEADER_COLOR);
-            graphics.fill(section.x() + 1, y + 1, section.x() + 3, y + SECTION_HEADER_HEIGHT - 4, ACCENT_COLOR);
-        }
-    }
-
     private void drawSectionTitles(GuiGraphics graphics) {
         int offset = (int) Math.round(scrollOffset);
         for (SectionArea section : sections) {
-            graphics.drawString(font, Component.translatable(section.translationKey()), section.x() + 12,
-                    section.baseY() - offset + 5, ACCENT_COLOR, false);
+            graphics.drawString(font, Component.translatable(section.translationKey()), section.x() + 4,
+                    section.baseY() - offset + 5, MUTED_TEXT_COLOR, false);
         }
     }
 
@@ -479,32 +541,15 @@ public final class VeinMinerConfigScreen extends Screen {
                 TEXT_COLOR, false);
     }
 
-    private void drawHeader(GuiGraphics graphics) {
-        graphics.fill(panelX, 6, panelX + panelWidth, 40, 0xED101820);
-        graphics.fill(panelX, 6, panelX + 3, 40, ACCENT_COLOR);
-        graphics.drawCenteredString(font, title, width / 2, 12, TEXT_COLOR);
-        graphics.drawCenteredString(font, Component.translatable("screen.veinminerplus.config.subtitle"),
-                width / 2, 28, MUTED_TEXT_COLOR);
-    }
-
     private void drawScrollbar(GuiGraphics graphics) {
-        if (maxScroll <= 0) {
+        ScrollbarGeometry geometry = scrollbarGeometry();
+        if (geometry == null) {
             return;
         }
-
-        int trackX = viewportRight + 4;
-        int trackHeight = viewportBottom - viewportTop;
-        int contentHeight = maxScroll + trackHeight;
-        int thumbHeight = Math.max(20, trackHeight * trackHeight / contentHeight);
-        int travel = trackHeight - thumbHeight;
-        int thumbY = viewportTop + (int) Math.round(travel * scrollOffset / maxScroll);
-        graphics.fill(trackX, viewportTop, trackX + 3, viewportBottom, PANEL_BORDER_COLOR);
-        graphics.fill(trackX, thumbY, trackX + 3, thumbY + thumbHeight, ACCENT_COLOR);
-    }
-
-    private static void drawFrame(GuiGraphics graphics, int x, int y, int width, int height, int fill, int border) {
-        graphics.fill(x, y, x + width, y + height, border);
-        graphics.fill(x + 1, y + 1, x + width - 1, y + height - 1, fill);
+        graphics.fill(geometry.trackX(), geometry.top(), geometry.trackX() + 6,
+                geometry.top() + geometry.height(), SCROLL_TRACK_COLOR);
+        graphics.fill(geometry.trackX() + 1, geometry.thumbY(), geometry.trackX() + 5,
+                geometry.thumbY() + geometry.thumbHeight(), SCROLL_THUMB_COLOR);
     }
 
     private final class RuleListEditor {
@@ -559,7 +604,7 @@ public final class VeinMinerConfigScreen extends Screen {
             rows.clear();
             removeButtons.clear();
             for (int index = 0; index < WHITELIST_MAX_ROWS; index++) {
-                EditBox row = new StyledEditBox(x, baseY, width, CONTROL_HEIGHT,
+                EditBox row = new EditBox(font, x, baseY, width, CONTROL_HEIGHT,
                         Component.translatable(translationKey()));
                 row.setMaxLength(Config.MAX_WHITELIST_ENTRY_LENGTH);
                 addRenderableWidget(row);
@@ -568,7 +613,7 @@ public final class VeinMinerConfigScreen extends Screen {
 
                 int rowIndex = index;
                 Button removeButton = Button.builder(Component.literal("-"), button -> removeEntry(rowIndex))
-                        .bounds(removeX, baseY, WHITELIST_CONTROL_WIDTH, CONTROL_HEIGHT).build(StyledButton::new);
+                        .bounds(removeX, baseY, WHITELIST_CONTROL_WIDTH, CONTROL_HEIGHT).build();
                 addRenderableWidget(removeButton);
                 contentRenderables.add(removeButton);
                 removeButtons.add(removeButton);
@@ -578,7 +623,7 @@ public final class VeinMinerConfigScreen extends Screen {
             addContentButton(Button.builder(Component.literal("+"), button -> {
                 selectingRuleList = this;
                 VeinMinerPlusClient.beginWhitelistSelection(VeinMinerConfigScreen.this);
-            }).bounds(addX, baseY, WHITELIST_CONTROL_WIDTH, CONTROL_HEIGHT).build(StyledButton::new), baseY);
+            }).bounds(addX, baseY, WHITELIST_CONTROL_WIDTH, CONTROL_HEIGHT).build(), baseY);
             helpAreas.add(new HelpArea(contentX, baseY, contentWidth,
                     WHITELIST_VISIBLE_ROWS * WHITELIST_ROW_HEIGHT, translationKey() + ".description"));
         }
@@ -700,59 +745,8 @@ public final class VeinMinerConfigScreen extends Screen {
             int thumbHeight = Math.max(12, height * WHITELIST_VISIBLE_ROWS / lineCount);
             int travel = Math.max(0, height - thumbHeight);
             int thumbY = top + (int) Math.round(travel * (double) scrollRow / max);
-            graphics.fill(trackX, top, trackX + 2, bottom, PANEL_BORDER_COLOR);
-            graphics.fill(trackX, thumbY, trackX + 2, thumbY + thumbHeight, ACCENT_COLOR);
-        }
-    }
-
-    private final class StyledButton extends Button {
-        private StyledButton(Button.Builder builder) {
-            super(builder);
-        }
-
-        @Override
-        public void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-            boolean highlighted = isHoveredOrFocused();
-            boolean primary = this == doneButton;
-            boolean enabledToggle = (this == manhattanButton && manhattan)
-                    || (this == autoReduceRadiusButton && autoReduceRadius)
-                    || (this == consumeHungerButton && consumeHunger);
-            int fill = primary ? (highlighted ? 0xFF82E5CE : ACCENT_COLOR)
-                    : (highlighted ? 0xFF2D4855 : 0xFF21333E);
-            int border = highlighted || primary ? ACCENT_COLOR : PANEL_BORDER_COLOR;
-            drawFrame(graphics, getX(), getY(), getWidth(), getHeight(), fill, border);
-            if (this == manhattanButton || this == autoReduceRadiusButton || this == consumeHungerButton) {
-                graphics.fill(getX() + 1, getY() + 4, getX() + 3, getY() + getHeight() - 4,
-                        enabledToggle ? ACCENT_COLOR : MUTED_TEXT_COLOR);
-            }
-            int color = !active ? MUTED_TEXT_COLOR : primary ? 0xFF101820 : enabledToggle ? ACCENT_COLOR : TEXT_COLOR;
-            renderScrollingString(graphics, font, 6, color);
-        }
-    }
-
-    private final class StyledEditBox extends EditBox {
-        private StyledEditBox(int x, int y, int width, int height, Component message) {
-            super(VeinMinerConfigScreen.this.font, x, y, width, height, message);
-            setTextColor(TEXT_COLOR);
-            setTextColorUneditable(MUTED_TEXT_COLOR);
-        }
-
-        @Override
-        public int getInnerWidth() {
-            return getWidth() - 8;
-        }
-
-        @Override
-        public void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-            drawFrame(graphics, getX(), getY(), getWidth(), getHeight(), 0xFF101A22,
-                    isFocused() ? ACCENT_COLOR : PANEL_BORDER_COLOR);
-            // Keep native cursor, selection and input behavior, replacing only the frame.
-            setBordered(false);
-            graphics.pose().pushPose();
-            graphics.pose().translate(4, (getHeight() - 8) / 2, 0);
-            super.renderWidget(graphics, mouseX, mouseY, partialTick);
-            graphics.pose().popPose();
-            setBordered(true);
+            graphics.fill(trackX, top, trackX + 2, bottom, SCROLL_TRACK_COLOR);
+            graphics.fill(trackX + 1, thumbY, trackX + 2, thumbY + thumbHeight, SCROLL_THUMB_COLOR);
         }
     }
 
@@ -769,6 +763,9 @@ public final class VeinMinerConfigScreen extends Screen {
     }
 
     private record PositionedWidget(AbstractWidget widget, int baseY) {
+    }
+
+    private record ScrollbarGeometry(int trackX, int top, int height, int thumbY, int thumbHeight, int travel) {
     }
 
     private record HelpArea(int x, int baseY, int width, int height, String translationKey) {

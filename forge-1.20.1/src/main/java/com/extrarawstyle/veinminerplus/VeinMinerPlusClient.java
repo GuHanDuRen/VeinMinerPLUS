@@ -73,6 +73,9 @@ public final class VeinMinerPlusClient {
     private static Direction.Axis estimatedFaceAxis;
     private static boolean keyStateSent;
     private static boolean bypassAeStorageSent;
+    private static boolean blastTargetChordHeld;
+    private static boolean blastTargetSuppressUntilRelease;
+    private static ChainMode pendingBlastTargetMode;
     private static VeinMinerConfigScreen whitelistSelectionScreen;
     private static VeinMinerConfigScreen pendingWhitelistSelectionReturn;
     private static Component blastRadiusReductionNotice;
@@ -302,9 +305,41 @@ public final class VeinMinerPlusClient {
         return clientMode == ChainMode.XRAY;
     }
 
+    static void openBlastDropTargetScreen(ChainMode mode, long target) {
+        ChainMode requestedMode = pendingBlastTargetMode;
+        pendingBlastTargetMode = null;
+        Minecraft minecraft = Minecraft.getInstance();
+        if (requestedMode == mode && mode == clientMode && mode.isBlast() && target >= 0 && isInGame(minecraft)) {
+            blastTargetSuppressUntilRelease = true;
+            releaseKeyState();
+            minecraft.setScreen(new BlastDropTargetScreen(mode, target));
+        }
+    }
+
+    static void resetBlastDropTargetRequest() {
+        pendingBlastTargetMode = null;
+        blastTargetChordHeld = false;
+        blastTargetSuppressUntilRelease = false;
+    }
+
     static void syncKeyState() {
         Minecraft minecraft = Minecraft.getInstance();
-        boolean held = isChainKeyActive(minecraft);
+        boolean physicalChainHeld = isChainKeyPhysicallyDown(minecraft);
+        if (!physicalChainHeld) {
+            blastTargetSuppressUntilRelease = false;
+        }
+        boolean chord = physicalChainHeld && Screen.hasControlDown() && Screen.hasShiftDown();
+        if (isInGame(minecraft) && whitelistSelectionScreen == null && pendingWhitelistSelectionReturn == null
+                && clientMode.isBlast() && chord
+                && !blastTargetChordHeld && !blastTargetSuppressUntilRelease && pendingBlastTargetMode == null) {
+            pendingBlastTargetMode = clientMode;
+            blastTargetSuppressUntilRelease = true;
+            NetworkHandler.requestBlastDropTarget(clientMode);
+        }
+        blastTargetChordHeld = chord;
+        boolean held = isChainKeyActive(minecraft)
+                && !(clientMode.isBlast() && chord) && !blastTargetSuppressUntilRelease
+                && pendingBlastTargetMode == null;
         boolean bypassAeStorage = held && (AE_STORAGE_BYPASS_KEY.isDown()
                 || hasDefaultAeStorageBypassKey()
                         && InputConstants.isKeyDown(minecraft.getWindow().getWindow(), GLFW.GLFW_KEY_RIGHT_SHIFT));
@@ -338,7 +373,8 @@ public final class VeinMinerPlusClient {
     }
 
     static boolean isModeSelectorOpen() {
-        return isChainKeyActive(Minecraft.getInstance()) && Screen.hasShiftDown();
+        return isChainKeyActive(Minecraft.getInstance()) && Screen.hasShiftDown() && !Screen.hasControlDown()
+                && !blastTargetSuppressUntilRelease && pendingBlastTargetMode == null;
     }
 
     static void renderModeMenu(GuiGraphics graphics) {
@@ -348,7 +384,7 @@ public final class VeinMinerPlusClient {
         }
 
         updateEstimatedChainCount(minecraft);
-        if (Screen.hasShiftDown()) {
+        if (Screen.hasShiftDown() && !Screen.hasControlDown()) {
             renderAllModes(graphics, minecraft);
         } else {
             renderCurrentMode(graphics, minecraft);
@@ -357,6 +393,17 @@ public final class VeinMinerPlusClient {
 
     private static boolean isChainKeyActive(Minecraft minecraft) {
         return minecraft.player != null && minecraft.level != null && minecraft.screen == null && CHAIN_KEY.isDown();
+    }
+
+    private static boolean isChainKeyPhysicallyDown(Minecraft minecraft) {
+        InputConstants.Key key = CHAIN_KEY.getKey();
+        long window = minecraft.getWindow().getWindow();
+        if (key.getType() == InputConstants.Type.MOUSE) {
+            return GLFW.glfwGetMouseButton(window, key.getValue()) == GLFW.GLFW_PRESS;
+        }
+        return key.getType() == InputConstants.Type.KEYSYM && key.getValue() != GLFW.GLFW_KEY_UNKNOWN
+                ? InputConstants.isKeyDown(window, key.getValue())
+                : CHAIN_KEY.isDown();
     }
 
     private static void renderCurrentMode(GuiGraphics graphics, Minecraft minecraft) {

@@ -1,5 +1,6 @@
 package com.extrarawstyle.veinminerplus;
 
+import net.minecraft.client.Minecraft;
 import net.minecraftforge.client.event.MouseEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -14,9 +15,15 @@ public final class VeinMinerPlusClientEvents {
     private VeinMinerPlusClientEvents() {
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(receiveCanceled = true)
     public static void onMouse(MouseEvent event) {
-        if (!VeinMinerPlusClient.isModeSelectorOpen() || event.getDwheel() == 0) {
+        Minecraft minecraft = Minecraft.getMinecraft();
+        if (event.getDwheel() == 0 || minecraft.player == null || minecraft.world == null
+                || minecraft.currentScreen != null) {
+            return;
+        }
+        NetworkHandler.sendBlastStop();
+        if (event.isCanceled() || !VeinMinerPlusClient.isModeSelectorOpen()) {
             return;
         }
         int direction = event.getDwheel() > 0 ? -1 : 1;

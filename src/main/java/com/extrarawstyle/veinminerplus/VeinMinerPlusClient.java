@@ -85,6 +85,9 @@ public final class VeinMinerPlusClient {
     private static Direction.Axis estimatedFaceAxis;
     private static boolean keyStateSent;
     private static boolean bypassAeStorageSent;
+    private static boolean blastTargetChordDown;
+    private static boolean blastTargetKeySuppressed;
+    private static ChainMode pendingBlastTargetMode;
     private static VeinMinerConfigScreen whitelistSelectionScreen;
     private static VeinMinerConfigScreen pendingWhitelistSelectionReturn;
     private static Component blastRadiusReductionNotice;
@@ -236,12 +239,29 @@ public final class VeinMinerPlusClient {
         XrayClientState.invalidateScan();
     }
 
+    static void openBlastTargetScreen(int modeId, long target) {
+        ChainMode mode = ChainMode.fromOrdinal(modeId);
+        if (mode != pendingBlastTargetMode) {
+            return;
+        }
+        pendingBlastTargetMode = null;
+        Minecraft minecraft = Minecraft.getInstance();
+        if (isInGame(minecraft) && mode == clientMode && mode.isBlast() && target >= 0L) {
+            minecraft.setScreen(new BlastDropTargetScreen(mode, target));
+        }
+    }
+
     @SubscribeEvent
     public static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
         Config.resetClientBlacklist();
         estimatedLevel = null;
         whitelistSelectionScreen = null;
         pendingWhitelistSelectionReturn = null;
+        pendingBlastTargetMode = null;
+        blastTargetChordDown = false;
+        blastTargetKeySuppressed = false;
+        keyStateSent = false;
+        bypassAeStorageSent = false;
         XrayClientState.invalidateScan();
     }
 
@@ -375,9 +395,13 @@ public final class VeinMinerPlusClient {
         return clientMode == ChainMode.XRAY;
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(receiveCanceled = true)
     public static void onMouseScroll(InputEvent.MouseScrollingEvent event) {
-        if (!isModeSelectorOpen() || event.getScrollDeltaY() == 0.0D) {
+        if (event.getScrollDeltaY() == 0.0D || !isInGame(Minecraft.getInstance())) {
+            return;
+        }
+        NetworkHandler.sendBlastStop();
+        if (event.isCanceled() || !isModeSelectorOpen()) {
             return;
         }
 
@@ -396,7 +420,7 @@ public final class VeinMinerPlusClient {
         }
 
         GuiGraphics graphics = event.getGuiGraphics();
-        if (Screen.hasShiftDown()) {
+        if (isModeSelectorOpen()) {
             renderAllModes(graphics, minecraft);
         } else {
             renderCurrentMode(graphics, minecraft);
@@ -419,7 +443,21 @@ public final class VeinMinerPlusClient {
 
     private static void syncKeyState() {
         Minecraft minecraft = Minecraft.getInstance();
-        boolean held = isChainKeyActive(minecraft);
+        boolean chainDown = isChainKeyPhysicallyDown(minecraft);
+        boolean chordDown = chainDown && Screen.hasControlDown() && Screen.hasShiftDown();
+        if (!chainDown) {
+            blastTargetKeySuppressed = false;
+        }
+        if (isInGame(minecraft) && clientMode.isBlast() && chordDown
+                && !blastTargetChordDown && !blastTargetKeySuppressed && pendingBlastTargetMode == null
+                && whitelistSelectionScreen == null && pendingWhitelistSelectionReturn == null) {
+            blastTargetKeySuppressed = true;
+            releaseKeyState();
+            pendingBlastTargetMode = clientMode;
+            NetworkHandler.sendBlastTargetRequest(clientMode);
+        }
+        blastTargetChordDown = chordDown;
+        boolean held = isChainKeyActive(minecraft) && !(clientMode.isBlast() && chordDown);
         boolean bypassAeStorage = held && (AE_STORAGE_BYPASS_KEY.isDown()
                 || (AE_STORAGE_BYPASS_KEY.getKey().getValue() == GLFW.GLFW_KEY_LEFT_SHIFT
                         && InputConstants.isKeyDown(minecraft.getWindow().getWindow(), GLFW.GLFW_KEY_RIGHT_SHIFT)));
@@ -443,11 +481,25 @@ public final class VeinMinerPlusClient {
     }
 
     private static boolean isModeSelectorOpen() {
-        return isChainKeyActive(Minecraft.getInstance()) && Screen.hasShiftDown();
+        return isChainKeyActive(Minecraft.getInstance()) && Screen.hasShiftDown()
+                && !Screen.hasControlDown() && pendingBlastTargetMode == null;
     }
 
     private static boolean isChainKeyActive(Minecraft minecraft) {
-        return minecraft.player != null && minecraft.level != null && minecraft.screen == null && CHAIN_KEY.isDown();
+        return minecraft.player != null && minecraft.level != null && minecraft.screen == null && CHAIN_KEY.isDown()
+                && !blastTargetKeySuppressed && pendingBlastTargetMode == null;
+    }
+
+    private static boolean isChainKeyPhysicallyDown(Minecraft minecraft) {
+        InputConstants.Key key = CHAIN_KEY.getKey();
+        long window = minecraft.getWindow().getWindow();
+        if (key.getType() == InputConstants.Type.MOUSE) {
+            return GLFW.glfwGetMouseButton(window, key.getValue()) == GLFW.GLFW_PRESS;
+        }
+        if (key.getType() == InputConstants.Type.KEYSYM) {
+            return key.getValue() != GLFW.GLFW_KEY_UNKNOWN && InputConstants.isKeyDown(window, key.getValue());
+        }
+        return CHAIN_KEY.isDown();
     }
 
     private static void renderCurrentMode(GuiGraphics graphics, Minecraft minecraft) {

@@ -20,6 +20,7 @@ public final class VeinMinerPlusClientEvents {
     @SubscribeEvent
     public static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         Config.resetClientBlacklist();
+        VeinMinerPlusClient.resetBlastDropTargetRequest();
     }
 
     @SubscribeEvent
@@ -71,10 +72,16 @@ public final class VeinMinerPlusClientEvents {
         }
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(receiveCanceled = true)
     public static void onMouseScroll(InputEvent.MouseScrollingEvent event) {
-        if (!VeinMinerPlusClient.isModeSelectorOpen()
-                || event.getScrollDelta() == 0.0D) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (event.getScrollDelta() == 0.0D || minecraft.player == null
+                || minecraft.level == null || minecraft.screen != null) {
+            return;
+        }
+
+        NetworkHandler.sendBlastStop();
+        if (event.isCanceled() || !VeinMinerPlusClient.isModeSelectorOpen()) {
             return;
         }
 

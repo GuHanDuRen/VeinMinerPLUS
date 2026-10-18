@@ -45,7 +45,7 @@
   "veinminerplus.configuration.blastAutoReduceRadius": "Automatically reduce blast radius on low TPS",
   "veinminerplus.configuration.consumeHunger": "Consume hunger while chain mining",
   "veinminerplus.configuration.blockBlacklist": "All-mode block blacklist",
-  "message.veinminerplus.progress": "VeinMiner: %s blocks",
+  "message.veinminerplus.progress": "VeinMiner: %s blocks, drops: %s items",
   "message.veinminerplus.chain_failed": "%s cannot be chained: no matching same-type blocks",
   "message.veinminerplus.blast_radius_reduced": "Server TPS is low (%s); blast radius reduced from %s to %s",
   "message.veinminerplus.blast_radius_reduced_notice": "Low TPS (%s): blast radius automatically reduced from %s to %s",
@@ -101,5 +101,9 @@
   "message.veinminerplus.whitelist_select_cancelled": "Whitelist add cancelled",
   "message.veinminerplus.blacklist_select_prompt": "Aim at the block to exclude and press Enter to confirm, or Esc to cancel",
   "message.veinminerplus.blacklist_entry_added": "The aimed block ID was added to the blacklist",
-  "message.veinminerplus.blacklist_select_cancelled": "Blacklist add cancelled"
+  "message.veinminerplus.blacklist_select_cancelled": "Blacklist add cancelled",
+  "screen.veinminerplus.blast_target.title": "%s - Drop target",
+  "screen.veinminerplus.blast_target.count": "Item drop target (1k = 1000, 1m = 1000000)",
+  "screen.veinminerplus.blast_target.disabled": "0 = hold the chain key",
+  "message.veinminerplus.blast_target_saved": "%s drop target saved: %s"
 }

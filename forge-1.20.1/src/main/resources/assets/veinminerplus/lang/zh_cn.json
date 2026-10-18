@@ -45,7 +45,7 @@
   "veinminerplus.configuration.blastAutoReduceRadius": "低 TPS 时自动降低爆破半径",
   "veinminerplus.configuration.consumeHunger": "连锁挖掘消耗饱食度",
   "veinminerplus.configuration.blockBlacklist": "全模式方块黑名单",
-  "message.veinminerplus.progress": "连锁挖掘：%s 个方块",
+  "message.veinminerplus.progress": "连锁挖掘：%s 个方块，掉落物：%s 个",
   "message.veinminerplus.chain_failed": "%s 无法连锁：附近没有匹配的同类方块",
   "message.veinminerplus.blast_radius_reduced": "服务器 TPS 过低（%s），爆破半径已从 %s 降至 %s",
   "message.veinminerplus.blast_radius_reduced_notice": "TPS 过低（%s），本次爆破范围已自动降低：%s → %s",
@@ -101,5 +101,9 @@
   "message.veinminerplus.whitelist_select_cancelled": "已取消添加白名单",
   "message.veinminerplus.blacklist_select_prompt": "请对准要排除的方块并按 Enter 确认，按 Esc 取消",
   "message.veinminerplus.blacklist_entry_added": "已将准星方块 ID 添加到黑名单",
-  "message.veinminerplus.blacklist_select_cancelled": "已取消添加黑名单"
+  "message.veinminerplus.blacklist_select_cancelled": "已取消添加黑名单",
+  "screen.veinminerplus.blast_target.title": "%s - 掉落目标",
+  "screen.veinminerplus.blast_target.count": "累计掉落物目标数量 (1k = 1000, 1m = 1000000)",
+  "screen.veinminerplus.blast_target.disabled": "0 = 保持原来的按住连锁键",
+  "message.veinminerplus.blast_target_saved": "%s 掉落目标已保存：%s"
 }

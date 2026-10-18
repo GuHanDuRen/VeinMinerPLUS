@@ -107,6 +107,11 @@ public final class ChainEvents {
     }
 
     @SubscribeEvent
+    public void onClone(net.minecraftforge.event.entity.player.PlayerEvent.Clone event) {
+        BlastDropSettings.copy(event.getOriginal(), event.getEntityPlayer());
+    }
+
+    @SubscribeEvent
     public void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         UUID id = event.player.getUniqueID();
         ChainJob job = ACTIVE_JOBS.remove(id);
@@ -215,7 +220,15 @@ public final class ChainEvents {
         }
         EntityPlayerMP player = (EntityPlayerMP) event.getPlayer();
         UUID id = player.getUniqueID();
-        if (!HELD_KEYS.contains(id) || ACTIVE_JOBS.containsKey(id)) {
+        ChainJob active = ACTIVE_JOBS.get(id);
+        if (active != null) {
+            if (active.dropTarget > 0L && CAPTURING_DROPS.get() == null) {
+                PENDING_DROPS.remove(id, active.drops);
+                PENDING_ORIGINS.remove(id, active.origin);
+            }
+            return;
+        }
+        if (!HELD_KEYS.contains(id)) {
             return;
         }
         WorldServer world = (WorldServer) event.getWorld();
@@ -355,6 +368,13 @@ public final class ChainEvents {
     public static ChainMode getMode(EntityPlayer player) {
         ChainMode mode = PLAYER_MODES.get(player.getUniqueID());
         return mode == null ? ChainMode.fromOrdinal(Config.defaultMode) : mode;
+    }
+
+    public static void stopAutomaticBlast(EntityPlayer player) {
+        ChainJob job = ACTIVE_JOBS.get(player.getUniqueID());
+        if (job != null && job.dropTarget > 0L) {
+            job.finish();
+        }
     }
 
     static void invalidateChunkScanCache() {
@@ -650,7 +670,8 @@ public final class ChainEvents {
     private static boolean breakOne(WorldServer world, EntityPlayerMP player, BlockPos pos, IBlockState state,
             Block targetBlock, ChainMode mode, Set<String> whitelist) {
         ChainJob job = ACTIVE_JOBS.get(player.getUniqueID());
-        if (job != null && !job.isToolSlotUnchanged()) {
+        if (job != null && (!job.isToolSlotUnchanged() || job.targetReached()
+                || !player.isEntityAlive() || player.isSpectator() || player.world != world)) {
             return false;
         }
         if (!isEligible(world, player, pos, state, targetBlock, mode, whitelist)) {
@@ -717,12 +738,12 @@ public final class ChainEvents {
         return NORMAL_OFFSETS;
     }
 
-    private static void showProgress(EntityPlayerMP player, int count) {
-        NetworkHandler.sendProgress(player, count);
+    private static void showProgress(EntityPlayerMP player, long count, long itemCount) {
+        NetworkHandler.sendProgress(player, count, itemCount);
     }
 
-    private static void clearProgress(EntityPlayerMP player, int count) {
-        NetworkHandler.clearProgress(player, count);
+    private static void clearProgress(EntityPlayerMP player, long count, long itemCount) {
+        NetworkHandler.clearProgress(player, count, itemCount);
     }
 
     private static void showChainFailed(EntityPlayerMP player, Block block) {
@@ -775,6 +796,7 @@ public final class ChainEvents {
 
     private static final class DropBuffer {
         private final List<ItemStack> items = new ArrayList<ItemStack>();
+        private long itemCount;
         private int experience;
         private boolean bypassAeStorage;
 
@@ -786,6 +808,7 @@ public final class ChainEvents {
             if (stack == null || stack.isEmpty()) {
                 return;
             }
+            itemCount += stack.getCount();
             int remaining = stack.getCount();
             for (ItemStack existing : items) {
                 if (!ItemStack.areItemsEqual(existing, stack)
@@ -959,6 +982,7 @@ public final class ChainEvents {
         private final DropBuffer drops;
         private final HungerSnapshot hunger;
         private final int toolSlot;
+        private final long dropTarget;
         private final Set<String> whitelist;
         private final Set<BlockPos> examined = new HashSet<BlockPos>();
         private final Deque<SearchNode> frontier = new ArrayDeque<SearchNode>();
@@ -975,13 +999,14 @@ public final class ChainEvents {
         private int sparseChunkLoadsThisTick;
         private int sparseChunkScanBudget;
         private boolean lowTpsWarned;
-        private int brokenCount = 1;
+        private long brokenCount = 1L;
         private boolean sawSameTarget;
         private int sparseChunksScanned;
         private int sparseMatchedPositions;
         private int areaDepth = 1;
         private int areaIndex;
-        private int lastProgressCount;
+        private long lastProgressCount;
+        private long lastProgressItemCount;
         private boolean progressShown;
         private boolean finished;
 
@@ -994,6 +1019,7 @@ public final class ChainEvents {
             this.face = face;
             this.mode = mode;
             this.toolSlot = toolSlot;
+            this.dropTarget = mode.isBlast() ? BlastDropSettings.getTarget(player, mode) : 0L;
             this.whitelist = configuredWhitelist();
             // The manually mined block is the center of the first plane for area modes above 1x1.
             this.areaDepth = mode.isArea() && mode != ChainMode.AREA_1X1 ? 0 : 1;
@@ -1053,10 +1079,12 @@ public final class ChainEvents {
                 finish();
                 return;
             }
-            if (!HELD_KEYS.contains(id) || player.isDead || player.isSpectator() || player.world != world) {
+            if (!canContinue() || targetReached() || player.isDead || player.isSpectator()
+                    || player.world != world) {
                 finish();
                 return;
             }
+            sendProgressIfReady();
             if (mode.isBlast()) {
                 adjustBlastRadiusForTps();
             }
@@ -1071,7 +1099,15 @@ public final class ChainEvents {
         }
 
         private boolean isToolSlotUnchanged() {
-            return player.inventory.currentItem == toolSlot;
+            return dropTarget > 0L || player.inventory.currentItem == toolSlot;
+        }
+
+        private boolean canContinue() {
+            return dropTarget > 0L || HELD_KEYS.contains(player.getUniqueID());
+        }
+
+        private boolean targetReached() {
+            return dropTarget > 0L && drops.itemCount >= dropTarget;
         }
 
         private void tickGraph() {
@@ -1128,12 +1164,11 @@ public final class ChainEvents {
             int checks = 0;
             int breaks = 0;
             int breakLimit = Config.maxBlastBlocksPerTick;
-            // 性能优化：缓存 playerId 到本地变量，避免重复 HELD_KEYS 查询
-            UUID playerId = player.getUniqueID();
             sparseChunkLoadsThisTick = 0;
             sparseChunkScanBudget = Config.blastChunkScansPerTick;
             while (checks < SEARCH_CHECKS_PER_TICK && breaks < breakLimit
-                    && brokenCount < Config.maxBlastBlocks && HELD_KEYS.contains(playerId)
+                    && (dropTarget > 0L || brokenCount < Config.maxBlastBlocks) && canContinue()
+                    && !targetReached()
                     && isToolSlotUnchanged()) {
                 if (sparseTargets.isEmpty()) {
                     SparseScanCursor scan = sparseScans.peekFirst();
@@ -1169,9 +1204,9 @@ public final class ChainEvents {
             if (breaks > 0) {
                 sendProgressIfReady();
             }
-            if (!isToolSlotUnchanged() || !HELD_KEYS.contains(playerId)
+            if (!isToolSlotUnchanged() || !canContinue() || targetReached()
                     || searchExhausted()
-                    || brokenCount >= Config.maxBlastBlocks) {
+                    || (dropTarget == 0L && brokenCount >= Config.maxBlastBlocks)) {
                 finish();
             }
         }
@@ -1299,7 +1334,7 @@ public final class ChainEvents {
             // followed by a clear packet. The client keeps this final count for a
             // fixed period, so the visible counter never transitions through an
             // empty frame at the end of a fast 3x3 job.
-            clearProgress(player, brokenCount);
+            clearProgress(player, brokenCount, drops.itemCount);
             if (hunger != null) {
                 hunger.restore(player);
                 player.removePotionEffect(ModEffects.CHAIN_SATURATION);
@@ -1315,14 +1350,15 @@ public final class ChainEvents {
         }
 
         private void sendProgressIfReady() {
-            if (!progressShown || lastProgressCount != brokenCount) {
+            if (!progressShown || lastProgressCount != brokenCount || lastProgressItemCount != drops.itemCount) {
                 sendProgress();
             }
         }
 
         private void sendProgress() {
-            showProgress(player, brokenCount);
+            showProgress(player, brokenCount, drops.itemCount);
             lastProgressCount = brokenCount;
+            lastProgressItemCount = drops.itemCount;
             progressShown = true;
         }
 

@@ -20,7 +20,7 @@ screen.veinminerplus.xray.clear=Clear
 screen.veinminerplus.xray.color_title=X-Ray Outline Color
 screen.veinminerplus.xray.hex=HEX
 message.veinminerplus.broken=VeinMiner: %s blocks
-message.veinminerplus.progress=VeinMiner: %s blocks
+message.veinminerplus.progress=VeinMiner: %s blocks, drops: %s items
 message.veinminerplus.copy_no_block=No block is targeted
 message.veinminerplus.block_id_copied=Copied block ID: %s
 message.veinminerplus.no_ore_tags=The targeted block has no mineral dictionary entries
@@ -61,3 +61,7 @@ screen.veinminerplus.config.whitelist.description=Only applies to the all-ores b
 screen.veinminerplus.config.reset_defaults=Reset defaults
 options.on=On
 options.off=Off
+screen.veinminerplus.blast_target.title=%s - Drop Target
+screen.veinminerplus.blast_target.count=Item drop target (1k = 1000, 1m = 1000000)
+screen.veinminerplus.blast_target.disabled=0: Hold the chain key to blast; release to stop.
+message.veinminerplus.blast_target_saved=Blast drop target saved

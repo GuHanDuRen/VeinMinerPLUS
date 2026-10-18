@@ -6,8 +6,6 @@ import java.util.List;
 
 import com.google.common.base.Predicate;
 
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.GuiTextField;
@@ -33,15 +31,11 @@ public class VeinMinerConfigScreen extends GuiScreen {
     private static final int WHITELIST_SECTION_GAP = 4;
     private static final int SECTION_SPACING = 14;
     private static final int SECTION_HEADER_HEIGHT = 18;
-    private static final int BACKGROUND_COLOR = 0xED101820;
-    private static final int PANEL_COLOR = 0xF018242D;
-    private static final int SECTION_PANEL_COLOR = 0xF0141C26;
-    private static final int BORDER_COLOR = 0xFF52636B;
-    private static final int HEADER_COLOR = 0xFF1D3039;
-    private static final int ACCENT_COLOR = 0xFF9AB4AB;
-    private static final int TEXT_COLOR = 0xFFE5EEF2;
-    private static final int MUTED_TEXT_COLOR = 0xFF96ADB7;
-    private static final int SECTION_TITLE_COLOR = 0xFF9AB4AB;
+    private static final int BACKGROUND_COLOR = 0x99000000;
+    private static final int TEXT_COLOR = 0xFFFFFF;
+    private static final int MUTED_TEXT_COLOR = 0xA0A0A0;
+    private static final int SCROLL_TRACK_COLOR = 0xFF3A3A3A;
+    private static final int SCROLL_THUMB_COLOR = 0xFFB0B0B0;
     private static final String[] FIELD_LABELS = {
             "screen.veinminerplus.config.normal_limit", "screen.veinminerplus.config.normal_speed",
             "screen.veinminerplus.config.blast_limit", "screen.veinminerplus.config.blast_speed",
@@ -69,6 +63,8 @@ public class VeinMinerConfigScreen extends GuiScreen {
     private final List<GuiButton> whitelistRemoveButtons = new ArrayList<GuiButton>();
     private int whitelistLineCount;
     private int whitelistScrollRow;
+    private boolean draggingWhitelistScrollbar;
+    private int whitelistScrollbarGrabOffset;
     private String whitelistDraft;
     private String blacklistDraft;
     private boolean editingBlacklist;
@@ -129,9 +125,9 @@ public class VeinMinerConfigScreen extends GuiScreen {
         int fullWidth = columnWidth * 2 + COLUMN_GAP;
         int buttonHeight = 20;
         int buttonRow1 = blastRow2 + fieldRowHeight;
-        buttonList.add(new StyledButton(100, left, buttonRow1, columnWidth, buttonHeight,
+        buttonList.add(new GuiButton(100, left, buttonRow1, columnWidth, buttonHeight,
                 toggle("screen.veinminerplus.config.manhattan", manhattan)));
-        buttonList.add(new StyledButton(101, left + columnWidth + COLUMN_GAP, buttonRow1, columnWidth, buttonHeight,
+        buttonList.add(new GuiButton(101, left + columnWidth + COLUMN_GAP, buttonRow1, columnWidth, buttonHeight,
                 toggle("screen.veinminerplus.config.auto_radius", autoReduce)));
 
         // Performance Section
@@ -145,9 +141,9 @@ public class VeinMinerConfigScreen extends GuiScreen {
         int playerTop = perfRowStart + fieldRowHeight + SECTION_SPACING;
         addSectionLabel(left, playerTop, "screen.veinminerplus.config.section.player");
         int playerRowStart = playerTop + SECTION_HEADER_HEIGHT + 2;
-        buttonList.add(new StyledButton(102, left, playerRowStart, columnWidth, buttonHeight,
+        buttonList.add(new GuiButton(102, left, playerRowStart, columnWidth, buttonHeight,
                 toggle("screen.veinminerplus.config.consume_hunger", consumeHunger)));
-        buttonList.add(new StyledButton(103, left + columnWidth + COLUMN_GAP, playerRowStart, columnWidth, buttonHeight,
+        buttonList.add(new GuiButton(103, left + columnWidth + COLUMN_GAP, playerRowStart, columnWidth, buttonHeight,
                 modeText()));
 
         controlsTop = playerRowStart + fieldRowHeight + SECTION_SPACING;
@@ -165,18 +161,18 @@ public class VeinMinerConfigScreen extends GuiScreen {
         initializeWhitelistRows();
         int whitelistRemoveX = whitelistX + whitelistWidth + WHITELIST_CONTROL_GAP;
         for (int slot = 0; slot < whitelistVisibleRows; slot++) {
-            GuiButton removeButton = new StyledButton(WHITELIST_REMOVE_BUTTON_BASE + slot,
+            GuiButton removeButton = new GuiButton(WHITELIST_REMOVE_BUTTON_BASE + slot,
                     whitelistRemoveX, whitelistBaseY + slot * WHITELIST_ROW_HEIGHT,
                     WHITELIST_CONTROL_WIDTH, FIELD_HEIGHT, "-");
             whitelistRemoveButtons.add(removeButton);
             buttonList.add(removeButton);
         }
         int whitelistAddX = whitelistRemoveX + WHITELIST_CONTROL_WIDTH + WHITELIST_CONTROL_GAP;
-        buttonList.add(new StyledButton(104, whitelistAddX, whitelistY,
+        buttonList.add(new GuiButton(104, whitelistAddX, whitelistY,
                 WHITELIST_CONTROL_WIDTH, FIELD_HEIGHT, "+"));
-        buttonList.add(new StyledButton(105, left, whitelistY - FIELD_HEIGHT - 4,
+        buttonList.add(new GuiButton(105, left, whitelistY - FIELD_HEIGHT - 4,
                 columnWidth, FIELD_HEIGHT, I18n.format("screen.veinminerplus.config.whitelist_tab")));
-        buttonList.add(new StyledButton(106, left + columnWidth + COLUMN_GAP,
+        buttonList.add(new GuiButton(106, left + columnWidth + COLUMN_GAP,
                 whitelistY - FIELD_HEIGHT - 4, columnWidth, FIELD_HEIGHT,
                 I18n.format("screen.veinminerplus.config.blacklist")));
         layoutWhitelistRows();
@@ -190,7 +186,7 @@ public class VeinMinerConfigScreen extends GuiScreen {
                 button.visible = editingRules;
             }
         }
-        buttonList.add(new StyledButton(107, left + fullWidth - 72, 8, 72, 15,
+        buttonList.add(new GuiButton(107, left + fullWidth - 72, 8, 72, 15,
                 I18n.format(editingRules ? "screen.veinminerplus.config.general"
                         : "screen.veinminerplus.config.rules")));
 
@@ -198,11 +194,11 @@ public class VeinMinerConfigScreen extends GuiScreen {
         int footerY = height - 22;
         int footerTotalWidth = footerWidth * 3 + 10;
         int footerLeft = (width - footerTotalWidth) / 2;
-        buttonList.add(new StyledButton(202, footerLeft, footerY, footerWidth, 20,
+        buttonList.add(new GuiButton(202, footerLeft, footerY, footerWidth, 20,
                 I18n.format("screen.veinminerplus.config.reset_defaults")));
-        buttonList.add(new StyledButton(200, footerLeft + footerWidth + 5, footerY, footerWidth, 20,
+        buttonList.add(new GuiButton(200, footerLeft + footerWidth + 5, footerY, footerWidth, 20,
                 I18n.format("gui.done")));
-        buttonList.add(new StyledButton(201, footerLeft + (footerWidth + 5) * 2, footerY, footerWidth, 20,
+        buttonList.add(new GuiButton(201, footerLeft + (footerWidth + 5) * 2, footerY, footerWidth, 20,
                 I18n.format("gui.cancel")));
         updateSaveButton();
     }
@@ -231,7 +227,7 @@ public class VeinMinerConfigScreen extends GuiScreen {
         whitelistLineCount = Math.min(WHITELIST_MAX_ROWS, lines.size());
         whitelistRows.clear();
         for (int index = 0; index < WHITELIST_MAX_ROWS; index++) {
-            GuiTextField row = new StyledTextField(20 + index, fontRenderer, whitelistX, whitelistBaseY,
+            GuiTextField row = new GuiTextField(20 + index, fontRenderer, whitelistX, whitelistBaseY,
                     whitelistWidth, FIELD_HEIGHT);
             row.setMaxStringLength(Config.MAX_WHITELIST_ENTRY_LENGTH);
             row.setText(index < whitelistLineCount ? lines.get(index) : "");
@@ -387,7 +383,7 @@ public class VeinMinerConfigScreen extends GuiScreen {
     }
 
     private void addField(int x, int y, int fieldWidth, String value) {
-        GuiTextField field = new StyledTextField(fields.size(), fontRenderer, x, y, fieldWidth, fieldHeight);
+        GuiTextField field = new GuiTextField(fields.size(), fontRenderer, x, y, fieldWidth, fieldHeight);
         field.setValidator(DIGITS_ONLY);
         field.setText(value);
         field.setMaxStringLength(6);
@@ -610,6 +606,9 @@ public class VeinMinerConfigScreen extends GuiScreen {
 
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int mouseButton) throws IOException {
+        if (mouseButton == 0 && beginWhitelistScrollbarDrag(mouseX, mouseY)) {
+            return;
+        }
         for (GuiTextField field : fields) {
             if (field.getVisible()) {
                 field.mouseClicked(mouseX, mouseY, mouseButton);
@@ -628,6 +627,75 @@ public class VeinMinerConfigScreen extends GuiScreen {
     }
 
     @Override
+    protected void mouseClickMove(int mouseX, int mouseY, int clickedMouseButton, long timeSinceLastClick) {
+        if (draggingWhitelistScrollbar) {
+            applyWhitelistScrollbarDrag(mouseY);
+            return;
+        }
+        super.mouseClickMove(mouseX, mouseY, clickedMouseButton, timeSinceLastClick);
+    }
+
+    @Override
+    protected void mouseReleased(int mouseX, int mouseY, int state) {
+        if (draggingWhitelistScrollbar) {
+            draggingWhitelistScrollbar = false;
+            return;
+        }
+        super.mouseReleased(mouseX, mouseY, state);
+    }
+
+    private ScrollbarGeometry whitelistScrollbarGeometry() {
+        int max = maxWhitelistScroll();
+        if (max <= 0 || whitelistLineCount <= 0) {
+            return null;
+        }
+        int trackX = whitelistX + whitelistWidth + 2;
+        int trackTop = whitelistBaseY;
+        int trackHeight = whitelistViewportBottom - whitelistBaseY;
+        int thumbHeight = Math.max(10, trackHeight * whitelistVisibleRows / whitelistLineCount);
+        int travel = Math.max(0, trackHeight - thumbHeight);
+        int thumbY = trackTop + (int) Math.round(travel * (double) whitelistScrollRow / max);
+        return new ScrollbarGeometry(trackX, trackTop, trackHeight, thumbY, thumbHeight, travel);
+    }
+
+    private boolean beginWhitelistScrollbarDrag(int mouseX, int mouseY) {
+        ScrollbarGeometry geometry = whitelistScrollbarGeometry();
+        if (geometry == null) {
+            return false;
+        }
+        if (mouseX < geometry.trackX() - 3 || mouseX >= geometry.trackX() + 7
+                || mouseY < geometry.top() || mouseY >= geometry.top() + geometry.height()) {
+            return false;
+        }
+        if (mouseY >= geometry.thumbY() && mouseY < geometry.thumbY() + geometry.thumbHeight()) {
+            whitelistScrollbarGrabOffset = mouseY - geometry.thumbY();
+        } else {
+            whitelistScrollbarGrabOffset = geometry.thumbHeight() / 2;
+            draggingWhitelistScrollbar = true;
+            applyWhitelistScrollbarDrag(mouseY);
+            return true;
+        }
+        draggingWhitelistScrollbar = true;
+        return true;
+    }
+
+    private void applyWhitelistScrollbarDrag(int mouseY) {
+        ScrollbarGeometry geometry = whitelistScrollbarGeometry();
+        if (geometry == null || geometry.travel() <= 0) {
+            return;
+        }
+        double position = MathHelper.clamp(mouseY - whitelistScrollbarGrabOffset - geometry.top(),
+                0, geometry.travel());
+        int next = (int) Math.round(position / geometry.travel() * maxWhitelistScroll());
+        next = MathHelper.clamp(next, 0, maxWhitelistScroll());
+        if (next != whitelistScrollRow) {
+            captureWhitelistDraft();
+            whitelistScrollRow = next;
+            layoutWhitelistRows();
+        }
+    }
+
+    @Override
     public void handleMouseInput() throws IOException {
         int wheel = Mouse.getEventDWheel();
         if (wheel != 0) {
@@ -642,19 +710,15 @@ public class VeinMinerConfigScreen extends GuiScreen {
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
-        drawDefaultBackground();
         drawRect(0, 0, width, height, BACKGROUND_COLOR);
         int left = contentLeft();
         int columnWidth = columnWidth();
         int right = left + columnWidth * 2 + COLUMN_GAP;
 
-        // Draw header
-        drawRect(left - 8, 6, right + 8, 25, HEADER_COLOR);
-        drawRect(left - 8, 6, right + 8, 7, ACCENT_COLOR);
         String title = fontRenderer.trimStringToWidth(I18n.format("screen.veinminerplus.config.title"),
                 right - left - 78);
         fontRenderer.drawString(title, left + (right - left - 78 - fontRenderer.getStringWidth(title)) / 2,
-                12, TEXT_COLOR);
+                6, TEXT_COLOR);
 
         if (!editingRules) {
             // Draw field groups with improved styling
@@ -681,10 +745,6 @@ public class VeinMinerConfigScreen extends GuiScreen {
             int playerTop = perfRowStart + fieldRowHeight + SECTION_SPACING;
             drawSectionHeader(left, playerTop, right, "screen.veinminerplus.config.section.player");
         }
-
-        // Footer
-        drawRect(0, height - 24, width, height, BACKGROUND_COLOR);
-        drawRect(left - 8, height - 25, right + 8, height - 24, BORDER_COLOR);
 
         // Draw all fields
         for (int i = 0; i < fields.size(); i++) {
@@ -728,105 +788,69 @@ public class VeinMinerConfigScreen extends GuiScreen {
     }
 
     private void drawSectionHeader(int x, int y, int right, String translationKey) {
-        drawPanel(x - 8, y, right + 8, y + SECTION_HEADER_HEIGHT, SECTION_PANEL_COLOR, BORDER_COLOR);
-        drawRect(x - 8, y, x - 6, y + SECTION_HEADER_HEIGHT, ACCENT_COLOR);
-        String sectionTitle = I18n.format(translationKey);
-        fontRenderer.drawString(sectionTitle, x, y + 4, SECTION_TITLE_COLOR);
+        fontRenderer.drawString(I18n.format(translationKey), x, y + 4, MUTED_TEXT_COLOR);
     }
 
     private void drawFieldSection(int left, int startY, int columnWidth, int right, int startField, int endField) {
-        int fullWidth = columnWidth * 2 + COLUMN_GAP;
-        drawPanel(left - 8, startY - 5, right + 8, startY + (endField - startField + 1) * fieldRowHeight,
-                PANEL_COLOR, BORDER_COLOR);
-
         for (int i = startField; i <= endField && i < fields.size(); i++) {
             int x = left + ((i - startField) % 2) * (columnWidth + COLUMN_GAP);
             int y = startY + ((i - startField) / 2) * fieldRowHeight;
             String label = fontRenderer.trimStringToWidth(I18n.format(FIELD_LABELS[i]), columnWidth);
-            fontRenderer.drawString(label, x, y, MUTED_TEXT_COLOR);
+            fontRenderer.drawString(label, x, y - 10, TEXT_COLOR);
             fields.get(i).drawTextBox();
         }
     }
 
     private void drawWhitelistScrollbar() {
-        int max = maxWhitelistScroll();
-        if (max <= 0) {
+        ScrollbarGeometry geometry = whitelistScrollbarGeometry();
+        if (geometry == null) {
             return;
         }
-        int trackX = whitelistX + whitelistWidth + 2;
-        int trackTop = whitelistBaseY;
-        int trackHeight = whitelistViewportBottom - whitelistBaseY;
-        int thumbHeight = Math.max(10, trackHeight * whitelistVisibleRows / whitelistLineCount);
-        int travel = Math.max(0, trackHeight - thumbHeight);
-        int thumbY = trackTop + (int) Math.round(travel * (double) whitelistScrollRow / max);
-        drawRect(trackX, trackTop, trackX + 2, whitelistViewportBottom, BORDER_COLOR);
-        drawRect(trackX, thumbY, trackX + 2, thumbY + thumbHeight, ACCENT_COLOR);
+        drawRect(geometry.trackX(), geometry.top(), geometry.trackX() + 4,
+                geometry.top() + geometry.height(), SCROLL_TRACK_COLOR);
+        drawRect(geometry.trackX() + 1, geometry.thumbY(), geometry.trackX() + 3,
+                geometry.thumbY() + geometry.thumbHeight(), SCROLL_THUMB_COLOR);
     }
 
-    private static void drawPanel(int left, int top, int right, int bottom, int fill, int border) {
-        drawRect(left, top, right, bottom, fill);
-        drawRect(left, top, right, top + 1, border);
-        drawRect(left, bottom - 1, right, bottom, border);
-        drawRect(left, top, left + 1, bottom, border);
-        drawRect(right - 1, top, right, bottom, border);
-    }
+    private static final class ScrollbarGeometry {
+        private final int trackX;
+        private final int top;
+        private final int height;
+        private final int thumbY;
+        private final int thumbHeight;
+        private final int travel;
 
-    private final class StyledButton extends GuiButton {
-        private StyledButton(int id, int x, int y, int width, int height, String text) {
-            super(id, x, y, width, height, text);
+        private ScrollbarGeometry(int trackX, int top, int height, int thumbY, int thumbHeight, int travel) {
+            this.trackX = trackX;
+            this.top = top;
+            this.height = height;
+            this.thumbY = thumbY;
+            this.thumbHeight = thumbHeight;
+            this.travel = travel;
         }
 
-        @Override
-        public void drawButton(Minecraft minecraft, int mouseX, int mouseY, float partialTicks) {
-            if (!visible) {
-                return;
-            }
-            hovered = mouseX >= x && mouseX < x + width && mouseY >= y && mouseY < y + height;
-            boolean primary = id == 200 || id == 105 && !editingBlacklist || id == 106 && editingBlacklist
-                    || id == 107 && editingRules;
-            int fill = primary ? ACCENT_COLOR : HEADER_COLOR;
-            if (hovered && enabled) {
-                fill = primary ? 0xFF80E5CE : 0xFF29434B;
-            }
-            int border = hovered && enabled || primary ? ACCENT_COLOR : BORDER_COLOR;
-            drawPanel(x, y, x + width, y + height, fill, border);
-            boolean toggleButton = id == 100 || id == 101 || id == 102;
-            boolean on = id == 100 ? manhattan : id == 101 ? autoReduce : consumeHunger;
-            if (toggleButton) {
-                drawRect(x + 3, y + 5, x + 5, y + height - 5, on ? ACCENT_COLOR : MUTED_TEXT_COLOR);
-            }
-            int textColor = enabled ? primary ? 0xFF102820 : TEXT_COLOR : MUTED_TEXT_COLOR;
-            String text = minecraft.fontRenderer.trimStringToWidth(displayString, width - 12);
-            minecraft.fontRenderer.drawString(text, x + (width - minecraft.fontRenderer.getStringWidth(text)) / 2,
-                    y + (height - 8) / 2, textColor);
-            mouseDragged(minecraft, mouseX, mouseY);
-        }
-    }
-
-    private static final class StyledTextField extends GuiTextField {
-        private StyledTextField(int id, FontRenderer font, int x, int y, int width, int height) {
-            super(id, font, x, y, width, height);
-            setTextColor(TEXT_COLOR);
-            setDisabledTextColour(MUTED_TEXT_COLOR);
+        private int trackX() {
+            return trackX;
         }
 
-        @Override
-        public void drawTextBox() {
-            if (!getVisible()) {
-                return;
-            }
-            drawPanel(x, y, x + width, y + height, 0xFF101820,
-                    isFocused() ? ACCENT_COLOR : BORDER_COLOR);
-            int insetY = (height - 8) / 2;
-            setEnableBackgroundDrawing(false);
-            x += 4;
-            y += insetY;
-            width -= 8;
-            super.drawTextBox();
-            width += 8;
-            y -= insetY;
-            x -= 4;
-            setEnableBackgroundDrawing(true);
+        private int top() {
+            return top;
+        }
+
+        private int height() {
+            return height;
+        }
+
+        private int thumbY() {
+            return thumbY;
+        }
+
+        private int thumbHeight() {
+            return thumbHeight;
+        }
+
+        private int travel() {
+            return travel;
         }
     }
 

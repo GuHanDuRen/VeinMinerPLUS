@@ -143,6 +143,11 @@ public final class ChainEvents {
     }
 
     @SubscribeEvent
+    public void onPlayerClone(PlayerEvent.Clone event) {
+        BlastDropSettings.copy(event.getOriginal(), event.getEntity());
+    }
+
+    @SubscribeEvent
     public void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         UUID id = event.getEntity().getUUID();
         if (event.getEntity() instanceof ServerPlayer player) {
@@ -317,7 +322,7 @@ public final class ChainEvents {
         ACTIVE_JOBS.put(player.getUUID(), new ChainJob(level, player, target, state.getBlock(), face, mode, drops,
                 toolSlot));
         showHungerProtectionEffect(player);
-        showProgress(player, 1);
+        showProgress(player, 1, drops.itemCount);
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -326,10 +331,14 @@ public final class ChainEvents {
             return;
         }
 
+        ChainJob job = ACTIVE_JOBS.get(player.getUUID());
+        if (job == null || (!event.getPos().equals(job.collectingDropPos)
+                && !(PENDING_DROPS.containsKey(player.getUUID()) && event.getPos().equals(job.origin)))) {
+            return;
+        }
         DropBuffer drops = PENDING_DROPS.get(player.getUUID());
         if (drops == null) {
-            ChainJob job = ACTIVE_JOBS.get(player.getUUID());
-            drops = job == null ? null : job.drops;
+            drops = job.drops;
         }
         if (drops == null) {
             return;
@@ -341,7 +350,9 @@ public final class ChainEvents {
         event.getDrops().clear();
         drops.addExperience(event.getDroppedExperience());
         event.setDroppedExperience(0);
-        PENDING_DROPS.remove(player.getUUID(), drops);
+        if (PENDING_DROPS.remove(player.getUUID(), drops)) {
+            showProgress(player, 1, drops.itemCount);
+        }
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -406,9 +417,16 @@ public final class ChainEvents {
 
             // ✅ 立即清除进度显示，无需等待下一个 tick
             ChainJob activeJob = ACTIVE_JOBS.get(serverPlayer.getUUID());
-            if (activeJob != null) {
+            if (activeJob != null && activeJob.dropTarget == 0L) {
                 serverPlayer.displayClientMessage(Component.empty(), true);
             }
+        }
+    }
+
+    static void stopAutomaticBlast(Player player) {
+        ChainJob job = ACTIVE_JOBS.get(player.getUUID());
+        if (job != null && job.dropTarget > 0L) {
+            job.finish();
         }
     }
 
@@ -629,7 +647,18 @@ public final class ChainEvents {
         // Use the same server-side entry point as a real player break. This keeps
         // BlockEvent, drops, tool damage, block entities, and client updates in sync.
         boolean consumeHunger = Config.CONSUME_HUNGER.getAsBoolean() && !player.isCreative();
-        boolean broken = player.gameMode.destroyBlock(pos);
+        ChainJob job = ACTIVE_JOBS.get(player.getUUID());
+        boolean broken;
+        if (job != null) {
+            job.collectingDropPos = pos;
+        }
+        try {
+            broken = player.gameMode.destroyBlock(pos);
+        } finally {
+            if (job != null) {
+                job.collectingDropPos = null;
+            }
+        }
         if (broken && consumeHunger) {
             player.getFoodData().addExhaustion(0.005F);
         }
@@ -768,8 +797,8 @@ public final class ChainEvents {
         return Collections.unmodifiableList(offsets);
     }
 
-    private static void showProgress(ServerPlayer player, int count) {
-        player.displayClientMessage(Component.translatable("message.veinminerplus.progress", count), true);
+    private static void showProgress(ServerPlayer player, long count, long itemCount) {
+        player.displayClientMessage(Component.translatable("message.veinminerplus.progress", count, itemCount), true);
     }
 
     /**
@@ -811,6 +840,7 @@ public final class ChainEvents {
         private final List<ItemStack> items = new ArrayList<>();
         private boolean bypassAeStorage;
         private int experience;
+        private long itemCount;
 
         private DropBuffer(boolean bypassAeStorage) {
             this.bypassAeStorage = bypassAeStorage;
@@ -821,6 +851,7 @@ public final class ChainEvents {
                 return;
             }
 
+            itemCount += stack.getCount();
             int remaining = stack.getCount();
             for (ItemStack existing : items) {
                 if (!ItemStack.isSameItemSameComponents(existing, stack)) {
@@ -1004,6 +1035,8 @@ public final class ChainEvents {
         private final Direction face;
         private final ChainMode mode;
         private final int toolSlot;
+        private final long dropTarget;
+        private BlockPos collectingDropPos;
         private final Set<BlockPos> examined = new HashSet<>();
         private final Deque<SearchNode> frontier = new ArrayDeque<>();
         private final Deque<BlockPos> sparseCenters = new ArrayDeque<>();
@@ -1022,7 +1055,7 @@ public final class ChainEvents {
         private final Set<String> whitelist;
         private int blastDistance;
         private boolean lowTpsWarned;
-        private int brokenCount = 1;
+        private long brokenCount = 1;
         private boolean sawSameTarget;
         private int sparseChunksScanned;
         private int sparseMatchedPositions;
@@ -1039,6 +1072,7 @@ public final class ChainEvents {
             this.mode = mode;
             this.drops = drops;
             this.toolSlot = toolSlot;
+            this.dropTarget = BlastDropSettings.getTarget(player, mode);
             // Area modes larger than 1x1 include the manually mined block's plane;
             // 1x1 continues behind it because the origin is already broken.
             this.areaDepth = mode.isArea() && mode != ChainMode.AREA_1X1 ? 0 : 1;
@@ -1082,7 +1116,7 @@ public final class ChainEvents {
 
         private void tick() {
             PENDING_DROPS.remove(player.getUUID(), drops);
-            if (!isToolSlotUnchanged()) {
+            if (!canContinue() || !isToolUnchanged()) {
                 finish();
                 return;
             }
@@ -1091,7 +1125,7 @@ public final class ChainEvents {
                 finish();
                 return;
             }
-            if (!HELD_KEYS.contains(player.getUUID()) || player.isRemoved() || player.isSpectator()
+            if (!player.isAlive() || player.isRemoved() || player.isSpectator()
                     || player.serverLevel() != level) {
                 finish();
                 return;
@@ -1112,8 +1146,20 @@ public final class ChainEvents {
             }
         }
 
-        private boolean isToolSlotUnchanged() {
-            return player.getInventory().selected == toolSlot;
+        private boolean isToolUnchanged() {
+            return dropTarget > 0L || player.getInventory().selected == toolSlot;
+        }
+
+        private boolean hasReachedDropTarget() {
+            return dropTarget > 0L && drops.itemCount >= dropTarget;
+        }
+
+        private boolean canContinue() {
+            return (dropTarget > 0L || HELD_KEYS.contains(player.getUUID())) && !hasReachedDropTarget();
+        }
+
+        private boolean hasBlockBudget() {
+            return dropTarget > 0L || brokenCount < totalLimit;
         }
 
         private void tickGraph() {
@@ -1123,17 +1169,15 @@ public final class ChainEvents {
                     : mode == ChainMode.NORMAL || mode == ChainMode.USE_BLOCK
                             ? Config.MAX_NORMAL_BLOCKS_PER_TICK.getAsInt()
                     : BLOCK_BREAKS_PER_TICK;
-            UUID playerId = player.getUUID();
-            boolean heldKey = HELD_KEYS.contains(playerId);
-
             while (checks < SEARCH_CHECKS_PER_TICK && breaks < breakLimit
-                    && !frontier.isEmpty() && brokenCount < totalLimit
-                    && heldKey && isToolSlotUnchanged()) {
+                    && !frontier.isEmpty() && hasBlockBudget()
+                    && canContinue() && isToolUnchanged() && player.isAlive()) {
                 SearchNode node = frontier.removeFirst();
                 int centerChecks = 0;
                 while (centerChecks < SEARCH_CHECKS_PER_CENTER
                         && checks < SEARCH_CHECKS_PER_TICK
                         && breaks < breakLimit
+                        && hasBlockBudget() && canContinue() && isToolUnchanged() && player.isAlive()
                         && node.nextOffset() < graphOffsets.size()) {
                     BlockPos offset = graphOffsets.get(node.nextOffset());
                     node.advance();
@@ -1161,11 +1205,11 @@ public final class ChainEvents {
             }
 
             if (breaks > 0) {
-                showProgress(player, brokenCount);
+                showProgress(player, brokenCount, drops.itemCount);
             }
 
-            if (!isToolSlotUnchanged() || !heldKey || frontier.isEmpty()
-                    || brokenCount >= totalLimit) {
+            if (!isToolUnchanged() || !canContinue() || !player.isAlive() || frontier.isEmpty()
+                    || !hasBlockBudget()) {
                 finish();
             }
         }
@@ -1181,7 +1225,7 @@ public final class ChainEvents {
             boolean heldKey = HELD_KEYS.contains(playerId);
 
             while (breaks < breakLimit && areaDepth <= areaDepthLimit
-                    && heldKey && isToolSlotUnchanged()) {
+                    && heldKey && isToolUnchanged()) {
                 if (areaIndex >= planeSize) {
                     areaDepth++;
                     areaIndex = 0;
@@ -1207,10 +1251,10 @@ public final class ChainEvents {
             }
 
             if (breaks > 0) {
-                showProgress(player, brokenCount);
+                showProgress(player, brokenCount, drops.itemCount);
             }
 
-            if (!isToolSlotUnchanged() || !heldKey || areaDepth > areaDepthLimit) {
+            if (!isToolUnchanged() || !heldKey || areaDepth > areaDepthLimit) {
                 finish();
             }
         }
@@ -1219,14 +1263,11 @@ public final class ChainEvents {
             int breaks = 0;
             int breakLimit = Config.MAX_BLAST_BLOCKS_PER_TICK.getAsInt();
             int scanBudget = Config.BLAST_CHUNK_SCANS_PER_TICK.getAsInt();
-            UUID playerId = player.getUUID();
-            boolean heldKey = HELD_KEYS.contains(playerId);
-
             // ✅ 修复：先用完扫描预算填充目标队列，避免过早退出
             scanBudget = fillSparseTargets(scanBudget);
 
-            while (breaks < breakLimit && brokenCount < totalLimit && heldKey
-                    && isToolSlotUnchanged() && !sparseTargets.isEmpty()) {
+            while (breaks < breakLimit && hasBlockBudget() && canContinue()
+                    && isToolUnchanged() && player.isAlive() && !sparseTargets.isEmpty()) {
                 BlockPos candidate = sparseTargets.poll();
                 BlockState state = getBlockStateForSearch(level, candidate, loadedChunks);
                 String rejection = eligibilityFailure(level, player, candidate, state, targetBlock, mode, whitelist);
@@ -1245,17 +1286,18 @@ public final class ChainEvents {
                 }
 
                 // ✅ 破坏方块后尝试填充更多目标（如果扫描预算还有剩余）
-                if (sparseTargets.isEmpty() && scanBudget > 0) {
+                if (sparseTargets.isEmpty() && scanBudget > 0 && canContinue() && isToolUnchanged()
+                        && player.isAlive()) {
                     scanBudget = fillSparseTargets(scanBudget);
                 }
             }
 
             if (breaks > 0) {
-                showProgress(player, brokenCount);
+                showProgress(player, brokenCount, drops.itemCount);
             }
-            if (!isToolSlotUnchanged() || !heldKey
+            if (!isToolUnchanged() || !canContinue() || !player.isAlive()
                     || sparseSearchExhausted()
-                    || brokenCount >= totalLimit) {
+                    || !hasBlockBudget()) {
                 finish();
             }
         }
@@ -1460,8 +1502,12 @@ public final class ChainEvents {
                     player.getGameProfile().getName(), mode, blockId(targetBlock), brokenCount, sawSameTarget,
                     sparseChunksScanned, sparseMatchedPositions, searchExhausted());
 
-            // ✅ 清除进度显示，避免松开按键后数字残留
-            player.displayClientMessage(Component.empty(), true);
+            if (hasReachedDropTarget()) {
+                player.displayClientMessage(Component.translatable("message.veinminerplus.blast_target_reached",
+                        drops.itemCount, dropTarget), true);
+            } else {
+                showProgress(player, brokenCount, drops.itemCount);
+            }
 
             drops.flush(player.serverLevel(), player);
             ACTIVE_JOBS.remove(player.getUUID(), this);
