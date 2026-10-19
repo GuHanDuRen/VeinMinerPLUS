@@ -40,3 +40,59 @@ mods/
 **/src/generated/**/.cache/
 repo/
 !**/src/**/repo/
+
+### Local artifacts ###
+*.class
+*.jar
+!**/gradle/wrapper/gradle-wrapper.jar
+logs/
+/output/
+/.compile-check/
+/.deploy-backups/
+.verify-jar*/
+/forge-1.12.2/com/
+/net/
+/veinminerplus-template-*.zip
+/$null
+
+### Analysis and previews ###
+/.video*/
+/_video*/
+/video_*/
+/.timeline/
+/_generic54/
+/_generic_*.png
+/_tmp*.png
+/_video_*.jpg
+/_video_*.png
+/forge-1.12.2/gui_preview.html
+
+### Local assistant files ###
+.claude/
+.workbuddy-ai/
+/临时/
+
+### Archived session reports ###
+/BUILD_ARTIFACTS_FINAL.md
+/CODE_REVIEW_SUMMARY.md
+/COMPLETE_PERFORMANCE_AUDIT.md
+/DEPLOYMENT_CHECKLIST.md
+/DEPLOYMENT_SUMMARY_*.md
+/GITHUB_UPLOAD_CHECKLIST.md
+/OPTIMIZATION_COMMIT.md
+/ROOT_DIAGNOSTIC*.txt
+/forge-1.12.2/BUILD_COMPLETE_REPORT.md
+/forge-1.12.2/GUI_REDESIGN.md
+/forge-1.12.2/OPTIMIZATION_QUICKREF.md
+/forge-1.12.2/UNGENERATED_CHUNK_ANALYSIS.md
+/forge-1.12.2/UNGENERATED_CHUNK_INTEGRATION.md
+/src/main/java/com/extrarawstyle/veinminerplus/PERFORMANCE_OPTIMIZATION_DEPLOYED.md
+
+### Obsolete release helpers and generated metadata ###
+/create_release.ps1
+/create_release.sh
+/publish_release.ps1
+/publish_release.sh
+/temp_release.sh
+/release_payload.json
+/forge-1.12.2/mcmod.info
