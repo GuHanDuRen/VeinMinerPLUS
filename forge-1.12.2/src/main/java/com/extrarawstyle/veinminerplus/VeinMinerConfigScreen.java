@@ -771,17 +771,31 @@ public class VeinMinerConfigScreen extends GuiScreen {
                 List<String> tooltip = new ArrayList<String>();
                 tooltip.add(I18n.format(FIELD_LABELS[i]));
                 tooltip.add(FIELD_MINS[i] + " - " + FIELD_MAXES[i]);
+                String descriptionKey = FIELD_LABELS[i] + ".description";
+                String description = I18n.format(descriptionKey);
+                // I18n returns the key unchanged when no translation exists.
+                if (!descriptionKey.equals(description)) {
+                    tooltip.addAll(fontRenderer.listFormattedStringToWidth(description, 200));
+                }
                 drawHoveringText(tooltip, mouseX, mouseY);
                 break;
             }
         }
         for (GuiButton button : buttonList) {
-            if (button.id == 200 && !button.enabled
-                    && mouseX >= button.x && mouseX < button.x + button.width
-                    && mouseY >= button.y && mouseY < button.y + button.height) {
+            if (mouseX < button.x || mouseX >= button.x + button.width
+                    || mouseY < button.y || mouseY >= button.y + button.height) {
+                continue;
+            }
+            if (button.id == 200 && !button.enabled) {
                 drawHoveringText(fontRenderer.listFormattedStringToWidth(
                         I18n.format("screen.veinminerplus.config.rules_too_long",
                                 NetworkHandler.MAX_WHITELIST_TEXT_LENGTH), 220), mouseX, mouseY);
+                break;
+            }
+            if (button.id == 103) {
+                // Mode button: explain every mode including the region picker.
+                drawHoveringText(fontRenderer.listFormattedStringToWidth(
+                        I18n.format("screen.veinminerplus.config.mode.description"), 220), mouseX, mouseY);
                 break;
             }
         }

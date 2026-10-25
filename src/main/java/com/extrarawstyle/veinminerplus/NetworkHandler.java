@@ -1,5 +1,6 @@
 package com.extrarawstyle.veinminerplus;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -10,7 +11,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "9";
+    private static final String PROTOCOL_VERSION = "12";
     static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -73,6 +74,23 @@ public final class NetworkHandler {
                         applyConfig(player, payload);
                     }
                 }));
+        registrar.playToServer(RegionSelectPayload.TYPE, RegionSelectPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    if (context.player() instanceof ServerPlayer player) {
+                        ChainEvents.selectRegion(player, BlockPos.of(payload.first()), BlockPos.of(payload.second()));
+                    }
+                }));
+        registrar.playToServer(RegionControlPayload.TYPE, RegionControlPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> {
+                    if (context.player() instanceof ServerPlayer player) {
+                        ChainEvents.controlRegion(player, payload.action(), payload.autoSkip());
+                    }
+                }));
+        registrar.playToClient(RegionStatusPayload.TYPE, RegionStatusPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() -> RegionClientState.setActiveRegion(
+                        RegionPhase.fromId(payload.phase()), BlockPos.of(payload.min()),
+                        BlockPos.of(payload.max()),
+                        payload.hasPaused() ? BlockPos.of(payload.paused()) : null)));
     }
 
     static void sendKeyState(boolean held, boolean bypassAeStorage) {
@@ -113,6 +131,20 @@ public final class NetworkHandler {
 
     static void sendBlastRadiusReduced(ServerPlayer player, double tps, int oldDistance, int newDistance) {
         PacketDistributor.sendToPlayer(player, new BlastRadiusReducedPayload(tps, oldDistance, newDistance));
+    }
+
+    static void sendRegionSelect(BlockPos first, BlockPos second) {
+        PacketDistributor.sendToServer(new RegionSelectPayload(first.asLong(), second.asLong()));
+    }
+
+    static void sendRegionControl(int action, boolean autoSkip) {
+        PacketDistributor.sendToServer(new RegionControlPayload(action, autoSkip));
+    }
+
+    static void sendRegionStatus(ServerPlayer player, RegionPhase phase, BlockPos min, BlockPos max,
+            BlockPos pausedPos) {
+        PacketDistributor.sendToPlayer(player, new RegionStatusPayload(phase.id(), min.asLong(), max.asLong(),
+                pausedPos != null, pausedPos == null ? 0L : pausedPos.asLong()));
     }
 
     private static void applyConfig(ServerPlayer player, ConfigUpdatePayload payload) {
@@ -258,6 +290,67 @@ public final class NetworkHandler {
                     Config.BLAST_AUTO_REDUCE_RADIUS.getAsBoolean(), Config.CONSUME_HUNGER.getAsBoolean(),
                     ChainEvents.getMode(player).id(), Config.whitelistText(), Config.blacklistText());
         }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record RegionSelectPayload(long first, long second) implements CustomPacketPayload {
+        public static final Type<RegionSelectPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(VeinMinerPlus.MODID, "region_select"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, RegionSelectPayload> STREAM_CODEC = StreamCodec.of(
+                (buffer, payload) -> {
+                    buffer.writeLong(payload.first());
+                    buffer.writeLong(payload.second());
+                },
+                buffer -> new RegionSelectPayload(buffer.readLong(), buffer.readLong()));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record RegionControlPayload(int action, boolean autoSkip) implements CustomPacketPayload {
+        public static final Type<RegionControlPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(VeinMinerPlus.MODID, "region_control"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, RegionControlPayload> STREAM_CODEC = StreamCodec.of(
+                (buffer, payload) -> {
+                    buffer.writeVarInt(payload.action());
+                    buffer.writeBoolean(payload.autoSkip());
+                },
+                buffer -> new RegionControlPayload(buffer.readVarInt(), buffer.readBoolean()));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record RegionStatusPayload(int phase, long min, long max,
+            boolean hasPaused, long paused) implements CustomPacketPayload {
+        public static final Type<RegionStatusPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(VeinMinerPlus.MODID, "region_status"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, RegionStatusPayload> STREAM_CODEC = StreamCodec.of(
+                (buffer, payload) -> {
+                    buffer.writeVarInt(payload.phase());
+                    buffer.writeLong(payload.min());
+                    buffer.writeLong(payload.max());
+                    buffer.writeBoolean(payload.hasPaused());
+                    if (payload.hasPaused()) {
+                        buffer.writeLong(payload.paused());
+                    }
+                },
+                buffer -> {
+                    int phase = buffer.readVarInt();
+                    long min = buffer.readLong();
+                    long max = buffer.readLong();
+                    boolean hasPaused = buffer.readBoolean();
+                    return new RegionStatusPayload(phase, min, max, hasPaused,
+                            hasPaused ? buffer.readLong() : 0L);
+                });
 
         @Override
         public Type<? extends CustomPacketPayload> type() {

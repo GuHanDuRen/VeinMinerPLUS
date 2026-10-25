@@ -1,6 +1,9 @@
 package com.extrarawstyle.veinminerplus;
 
 public enum ChainMode {
+    // Region selection is staged: the two corners only register a box, and the
+    // chain-key chord then starts it. The values are sent over the network.
+
     NORMAL("chain.veinminerplus.normal", 0),
     USE_BLOCK("chain.veinminerplus.use_block", 8),
     AREA_1X1("chain.veinminerplus.area_1x1", 1),
@@ -10,7 +13,8 @@ public enum ChainMode {
     BLAST_ORES("chain.veinminerplus.blast_ores", 4),
     BLAST_ANY("chain.veinminerplus.blast_any", 5),
     BLAST_LOGS("chain.veinminerplus.blast_logs", 6),
-    XRAY("chain.veinminerplus.xray", 9);
+    XRAY("chain.veinminerplus.xray", 9),
+    REGION("chain.veinminerplus.region", 10);
 
     private final String translationKey;
     private final int id;
@@ -62,5 +66,9 @@ public enum ChainMode {
 
     public boolean isBlast() {
         return this == BLAST_SAME || this == BLAST_ORES || this == BLAST_ANY || this == BLAST_LOGS;
+    }
+
+    public boolean isRegion() {
+        return this == REGION;
     }
 }

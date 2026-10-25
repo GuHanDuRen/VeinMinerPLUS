@@ -75,6 +75,7 @@ public final class CompatibilityRegression {
         dropCounts();
         blastTargetInput();
         blastTargets();
+        regionLifecycle();
         blacklist();
         lateOreRegistration();
         for (String argument : arguments) {
@@ -84,7 +85,7 @@ public final class CompatibilityRegression {
                 + "k/K target input, per-player/per-mode blast targets, persistence, quota stops and wheel-stop packets, "
                 + "distinct rule packets and length limits, "
                 + "config persistence, debug command/permissions/completion, blacklist precedence/cache invalidation, "
-                + "metadata, late ore registration, "
+                + "region world/lifecycle isolation, metadata, late ore registration, "
                 + "client sync, absent AE isolation.");
         if (arguments.length == 0) {
             System.out.println("AE binary API checks skipped: supply -PaeCompatibilityJars or downloaded research JARs.");
@@ -439,6 +440,44 @@ public final class CompatibilityRegression {
                     "Wheel stop changed a zero-target held-key blast");
         } finally {
             jobs.remove(player.getUniqueID());
+        }
+    }
+
+    private static void regionLifecycle() throws Exception {
+        EntityPlayerMP player = testPlayer();
+        WorldServer selectedWorld = (WorldServer) allocate(WorldServer.class);
+        player.world = (WorldServer) allocate(WorldServer.class);
+        Class<?> boxType = Class.forName(ChainEvents.class.getName() + "$RegionBox");
+        Constructor<?> constructor = boxType.getDeclaredConstructor(WorldServer.class, BlockPos.class, BlockPos.class);
+        constructor.setAccessible(true);
+        Object box = constructor.newInstance(selectedWorld, new BlockPos(0, 64, 0), new BlockPos(1, 65, 1));
+        Field pendingField = ChainEvents.class.getDeclaredField("PENDING_REGIONS");
+        pendingField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<UUID, Object> pending = (Map<UUID, Object>) pendingField.get(null);
+        ChainEvents events = new ChainEvents();
+        ChainEvents.setMode(player, ChainMode.REGION.id());
+        try {
+            pending.put(player.getUniqueID(), box);
+            ChainEvents.controlRegion(player, RegionAction.START, false);
+            require(!pending.containsKey(player.getUniqueID()), "A region from another world was retained on start");
+
+            pending.put(player.getUniqueID(), box);
+            events.onDimensionChange(new net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerChangedDimensionEvent(
+                    player, 0, -1));
+            require(!pending.containsKey(player.getUniqueID()), "Dimension change retained a pending region");
+
+            pending.put(player.getUniqueID(), box);
+            EntityPlayerMP replacement = testPlayer();
+            replacement.setUniqueId(player.getUniqueID());
+            events.onClone(new net.minecraftforge.event.entity.player.PlayerEvent.Clone(replacement, player, true));
+            require(!pending.containsKey(player.getUniqueID()), "Respawn retained a pending region");
+
+            pending.put(player.getUniqueID(), box);
+            events.onLogout(new net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent(player));
+            require(!pending.containsKey(player.getUniqueID()), "Logout retained a pending region");
+        } finally {
+            events.onLogout(new net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent(player));
         }
     }
 

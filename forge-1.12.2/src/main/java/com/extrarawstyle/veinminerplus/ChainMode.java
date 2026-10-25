@@ -10,7 +10,8 @@ public enum ChainMode {
     BLAST_ORES("chain.veinminerplus.blast_ores", 4),
     BLAST_ANY("chain.veinminerplus.blast_any", 5),
     BLAST_LOGS("chain.veinminerplus.blast_logs", 6),
-    XRAY("chain.veinminerplus.xray", 9);
+    XRAY("chain.veinminerplus.xray", 9),
+    REGION("chain.veinminerplus.region", 10);
 
     private final String translationKey;
     private final int id;
@@ -65,5 +66,9 @@ public enum ChainMode {
 
     public boolean isBlast() {
         return this == BLAST_SAME || this == BLAST_ORES || this == BLAST_ANY || this == BLAST_LOGS;
+    }
+
+    public boolean isRegion() {
+        return this == REGION;
     }
 }

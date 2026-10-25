@@ -60,6 +60,7 @@ import net.neoforged.neoforge.common.util.TriState;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.TagsUpdatedEvent;
 import net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforgespi.language.IModInfo;
 
 public final class CompatibilityCheck {
@@ -76,11 +77,13 @@ public final class CompatibilityCheck {
         checkBlastTargetParsing();
         checkBlastTargets();
         checkBlastJob();
+        checkRegionLifecycle();
         checkBlacklist();
         checkBlacklistCache();
         System.out.println("Compatibility checks passed: optional AE class loading, key/config packet round trips,"
                 + " packet limits, debug command permissions and persistence, AE pickup isolation,"
                 + " chain drop totals, blast target suffix parsing and persistence, autonomous limits and wheel stop packets,"
+                + " region packet round trips and pending-selection cleanup,"
                 + " all-mode blacklist priority, wildcard rules, live tag updates"
                 + " and cache invalidation.");
     }
@@ -112,6 +115,23 @@ public final class CompatibilityCheck {
         roundTrip(NetworkHandler.BlacklistSyncPayload.STREAM_CODEC,
                 new NetworkHandler.BlacklistSyncPayload(maximumSnapshot));
         roundTrip(NetworkHandler.BlastStopPayload.STREAM_CODEC, new NetworkHandler.BlastStopPayload());
+        BlockPos first = new BlockPos(-3, 64, 8);
+        BlockPos second = new BlockPos(5, 70, 15);
+        roundTrip(NetworkHandler.RegionSelectPayload.STREAM_CODEC,
+                new NetworkHandler.RegionSelectPayload(first.asLong(), second.asLong()));
+        for (int action : List.of(RegionAction.START, RegionAction.PAUSE, RegionAction.CLEAR)) {
+            for (boolean autoSkip : List.of(false, true)) {
+                roundTrip(NetworkHandler.RegionControlPayload.STREAM_CODEC,
+                        new NetworkHandler.RegionControlPayload(action, autoSkip));
+            }
+        }
+        for (RegionPhase phase : RegionPhase.values()) {
+            roundTrip(NetworkHandler.RegionStatusPayload.STREAM_CODEC,
+                    new NetworkHandler.RegionStatusPayload(phase.id(), first.asLong(), second.asLong(), false, 0L));
+        }
+        roundTrip(NetworkHandler.RegionStatusPayload.STREAM_CODEC,
+                new NetworkHandler.RegionStatusPayload(RegionPhase.PAUSED.id(), first.asLong(), second.asLong(),
+                        true, second.asLong()));
         for (int mode : List.of(-1, ChainMode.NORMAL.id(), ChainMode.BLAST_SAME.id(),
                 ChainMode.BLAST_ORES.id(), ChainMode.BLAST_ANY.id(), ChainMode.BLAST_LOGS.id(),
                 Integer.MAX_VALUE)) {
@@ -504,6 +524,34 @@ public final class CompatibilityCheck {
         } finally {
             held.remove(player.getUUID());
             jobs.remove(player.getUUID(), job);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void checkRegionLifecycle() throws Exception {
+        Class<?> boxType = Class.forName("com.extrarawstyle.veinminerplus.ChainEvents$RegionBox");
+        var boxConstructor = boxType.getDeclaredConstructor(ServerLevel.class, BlockPos.class, BlockPos.class);
+        boxConstructor.setAccessible(true);
+        Object box = boxConstructor.newInstance(null, BlockPos.ZERO, new BlockPos(1, 1, 1));
+        Field regionsField = ChainEvents.class.getDeclaredField("PENDING_REGIONS");
+        regionsField.setAccessible(true);
+        Map<UUID, Object> regions = (Map<UUID, Object>) regionsField.get(null);
+        ServerPlayer player = testPlayer();
+        ServerPlayer other = testPlayer();
+        ChainEvents events = new ChainEvents();
+        try {
+            regions.put(player.getUUID(), box);
+            regions.put(other.getUUID(), box);
+            events.onPlayerClone(new PlayerEvent.Clone(testPlayer(), player, true));
+            require(!regions.containsKey(player.getUUID()), "Respawn retained a pending region selection");
+            require(regions.containsKey(other.getUUID()), "Respawn cleared another player's region selection");
+            regions.put(player.getUUID(), box);
+            events.onPlayerLogout(new PlayerEvent.PlayerLoggedOutEvent(player));
+            require(!regions.containsKey(player.getUUID()), "Logout retained a pending region selection");
+            require(regions.containsKey(other.getUUID()), "Logout cleared another player's region selection");
+        } finally {
+            regions.remove(player.getUUID());
+            regions.remove(other.getUUID());
         }
     }
 

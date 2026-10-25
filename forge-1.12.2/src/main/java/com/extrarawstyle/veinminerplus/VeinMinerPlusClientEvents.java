@@ -28,6 +28,7 @@ public final class VeinMinerPlusClientEvents {
         }
         int direction = event.getDwheel() > 0 ? -1 : 1;
         VeinMinerPlusClient.clientMode = ChainMode.cycle(VeinMinerPlusClient.clientMode, direction);
+        RegionClientState.clearFirstCorner();
         NetworkHandler.sendModeChange(VeinMinerPlusClient.clientMode);
         event.setCanceled(true);
     }

@@ -59,7 +59,7 @@ public final class Config {
             .define("blastManhattan", DEFAULT_BLAST_MANHATTAN);
 
     public static final ModConfigSpec.IntValue DEFAULT_MODE = BUILDER
-            .comment("Default chain mode ID used for players without a session override. Range: 0-9.")
+            .comment("Default chain mode ID used for players without a session override. Range: 0-10.")
             .defineInRange("defaultMode", DEFAULT_MODE_ORDINAL, 0, ChainMode.values().length - 1);
 
     public static final ModConfigSpec.IntValue BLAST_LOW_TPS_THRESHOLD = BUILDER

@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.math.BlockPos;
 import net.minecraftforge.fml.common.network.NetworkRegistry;
 import net.minecraftforge.fml.common.network.simpleimpl.IMessage;
 import net.minecraftforge.fml.common.network.simpleimpl.IMessageHandler;
@@ -13,7 +14,7 @@ import net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper;
 import net.minecraftforge.fml.relauncher.Side;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "7";
+    private static final String PROTOCOL_VERSION = "10";
     public static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     public static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -44,6 +45,9 @@ public final class NetworkHandler {
         CHANNEL.registerMessage(BlastTargetUpdateHandler.class, BlastTargetUpdateMessage.class,
                 packetId++, Side.SERVER);
         CHANNEL.registerMessage(BlastStopHandler.class, BlastStopMessage.class, packetId++, Side.SERVER);
+        CHANNEL.registerMessage(RegionSelectHandler.class, RegionSelectMessage.class, packetId++, Side.SERVER);
+        CHANNEL.registerMessage(RegionControlHandler.class, RegionControlMessage.class, packetId++, Side.SERVER);
+        CHANNEL.registerMessage(RegionStatusHandler.class, RegionStatusMessage.class, packetId++, Side.CLIENT);
     }
 
     public static void sendKeyState(boolean held, boolean bypassAeStorage) {
@@ -64,6 +68,26 @@ public final class NetworkHandler {
 
     public static void sendBlastStop() {
         CHANNEL.sendToServer(new BlastStopMessage());
+    }
+
+    public static void sendRegionSelect(BlockPos first, BlockPos second) {
+        if (CHANNEL != null) {
+            CHANNEL.sendToServer(new RegionSelectMessage(first.toLong(), second.toLong()));
+        }
+    }
+
+    public static void sendRegionControl(int action, boolean autoSkip) {
+        if (CHANNEL != null) {
+            CHANNEL.sendToServer(new RegionControlMessage(action, autoSkip));
+        }
+    }
+
+    public static void sendRegionStatus(EntityPlayerMP player, RegionPhase phase, BlockPos min, BlockPos max,
+            BlockPos pausedPos) {
+        if (CHANNEL != null && player != null) {
+            CHANNEL.sendTo(new RegionStatusMessage(phase.id(), min.toLong(), max.toLong(),
+                    pausedPos != null, pausedPos == null ? 0L : pausedPos.toLong()), player);
+        }
     }
 
     public static void sendProgress(EntityPlayerMP player, long count, long itemCount) {
@@ -246,6 +270,131 @@ public final class NetworkHandler {
 
         @Override
         public void toBytes(ByteBuf buf) {
+        }
+    }
+
+    public static class RegionSelectMessage implements IMessage {
+        private long first;
+        private long second;
+
+        public RegionSelectMessage() {
+        }
+
+        public RegionSelectMessage(long first, long second) {
+            this.first = first;
+            this.second = second;
+        }
+
+        public long getFirst() {
+            return first;
+        }
+
+        public long getSecond() {
+            return second;
+        }
+
+        @Override
+        public void fromBytes(ByteBuf buf) {
+            first = buf.readLong();
+            second = buf.readLong();
+        }
+
+        @Override
+        public void toBytes(ByteBuf buf) {
+            buf.writeLong(first);
+            buf.writeLong(second);
+        }
+    }
+
+    public static class RegionControlMessage implements IMessage {
+        private int action;
+        private boolean autoSkip;
+
+        public RegionControlMessage() {
+        }
+
+        public RegionControlMessage(int action, boolean autoSkip) {
+            this.action = action;
+            this.autoSkip = autoSkip;
+        }
+
+        public int getAction() {
+            return action;
+        }
+
+        public boolean isAutoSkip() {
+            return autoSkip;
+        }
+
+        @Override
+        public void fromBytes(ByteBuf buf) {
+            action = buf.readInt();
+            autoSkip = buf.readBoolean();
+        }
+
+        @Override
+        public void toBytes(ByteBuf buf) {
+            buf.writeInt(action);
+            buf.writeBoolean(autoSkip);
+        }
+    }
+
+    public static class RegionStatusMessage implements IMessage {
+        private int phase;
+        private long min;
+        private long max;
+        private boolean hasPaused;
+        private long paused;
+
+        public RegionStatusMessage() {
+        }
+
+        public RegionStatusMessage(int phase, long min, long max, boolean hasPaused, long paused) {
+            this.phase = phase;
+            this.min = min;
+            this.max = max;
+            this.hasPaused = hasPaused;
+            this.paused = paused;
+        }
+
+        public boolean hasPaused() {
+            return hasPaused;
+        }
+
+        public long getPaused() {
+            return paused;
+        }
+
+        public int getPhase() {
+            return phase;
+        }
+
+        public long getMin() {
+            return min;
+        }
+
+        public long getMax() {
+            return max;
+        }
+
+        @Override
+        public void fromBytes(ByteBuf buf) {
+            phase = buf.readInt();
+            min = buf.readLong();
+            max = buf.readLong();
+            hasPaused = buf.readBoolean();
+            paused = hasPaused ? buf.readLong() : 0L;
+        }
+
+        @Override
+        public void toBytes(ByteBuf buf) {
+            buf.writeInt(phase);
+            buf.writeLong(min);
+            buf.writeLong(max);
+            buf.writeBoolean(hasPaused);
+            if (hasPaused) {
+                buf.writeLong(paused);
+            }
         }
     }
 
@@ -556,6 +705,54 @@ public final class NetworkHandler {
                     @Override
                     public void run() {
                         VeinMinerPlusClient.openBlastTargetScreen(message.mode, message.target);
+                    }
+                });
+            }
+            return null;
+        }
+    }
+
+    public static class RegionSelectHandler implements IMessageHandler<RegionSelectMessage, IMessage> {
+        @Override
+        public IMessage onMessage(final RegionSelectMessage message, final MessageContext context) {
+            if (context.getServerHandler() != null) {
+                context.getServerHandler().player.getServerWorld().addScheduledTask(new Runnable() {
+                    @Override
+                    public void run() {
+                        ChainEvents.selectRegion(context.getServerHandler().player,
+                                BlockPos.fromLong(message.getFirst()), BlockPos.fromLong(message.getSecond()));
+                    }
+                });
+            }
+            return null;
+        }
+    }
+
+    public static class RegionControlHandler implements IMessageHandler<RegionControlMessage, IMessage> {
+        @Override
+        public IMessage onMessage(final RegionControlMessage message, final MessageContext context) {
+            if (context.getServerHandler() != null) {
+                context.getServerHandler().player.getServerWorld().addScheduledTask(new Runnable() {
+                    @Override
+                    public void run() {
+                        ChainEvents.controlRegion(context.getServerHandler().player, message.getAction(), message.isAutoSkip());
+                    }
+                });
+            }
+            return null;
+        }
+    }
+
+    public static class RegionStatusHandler implements IMessageHandler<RegionStatusMessage, IMessage> {
+        @Override
+        public IMessage onMessage(final RegionStatusMessage message, MessageContext context) {
+            if (context.side == Side.CLIENT) {
+                net.minecraft.client.Minecraft.getMinecraft().addScheduledTask(new Runnable() {
+                    @Override
+                    public void run() {
+                        RegionClientState.setActiveRegion(RegionPhase.fromId(message.getPhase()),
+                                BlockPos.fromLong(message.getMin()), BlockPos.fromLong(message.getMax()),
+                                message.hasPaused() ? BlockPos.fromLong(message.getPaused()) : null);
                     }
                 });
             }

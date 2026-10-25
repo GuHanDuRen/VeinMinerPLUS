@@ -14,7 +14,7 @@ import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.simple.SimpleChannel;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "9";
+    private static final String PROTOCOL_VERSION = "10";
     static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -89,6 +89,39 @@ public final class NetworkHandler {
                 },
                 buffer -> new BlastStopPayload(),
                 NetworkHandler::handleBlastStop, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(packetId++, RegionSelectPayload.class,
+                (payload, buffer) -> {
+                    buffer.writeLong(payload.first());
+                    buffer.writeLong(payload.second());
+                },
+                buffer -> new RegionSelectPayload(buffer.readLong(), buffer.readLong()),
+                NetworkHandler::handleRegionSelect, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(packetId++, RegionControlPayload.class,
+                (payload, buffer) -> {
+                    buffer.writeVarInt(payload.action());
+                    buffer.writeBoolean(payload.autoSkip());
+                },
+                buffer -> new RegionControlPayload(buffer.readVarInt(), buffer.readBoolean()),
+                NetworkHandler::handleRegionControl, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(packetId++, RegionStatusPayload.class,
+                (payload, buffer) -> {
+                    buffer.writeVarInt(payload.phase());
+                    buffer.writeLong(payload.min());
+                    buffer.writeLong(payload.max());
+                    buffer.writeBoolean(payload.hasPaused());
+                    if (payload.hasPaused()) {
+                        buffer.writeLong(payload.paused());
+                    }
+                },
+                buffer -> {
+                    int phase = buffer.readVarInt();
+                    long min = buffer.readLong();
+                    long max = buffer.readLong();
+                    boolean hasPaused = buffer.readBoolean();
+                    return new RegionStatusPayload(phase, min, max, hasPaused,
+                            hasPaused ? buffer.readLong() : 0L);
+                },
+                NetworkHandler::handleRegionStatus, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
     static void sendKeyState(boolean held, boolean bypassAeStorage) {
@@ -109,6 +142,22 @@ public final class NetworkHandler {
 
     static void sendBlastStop() {
         CHANNEL.sendToServer(new BlastStopPayload());
+    }
+
+    static void sendRegionSelect(net.minecraft.core.BlockPos first, net.minecraft.core.BlockPos second) {
+        CHANNEL.sendToServer(new RegionSelectPayload(first.asLong(), second.asLong()));
+    }
+
+    static void sendRegionControl(int action, boolean autoSkip) {
+        CHANNEL.sendToServer(new RegionControlPayload(action, autoSkip));
+    }
+
+    static void sendRegionStatus(ServerPlayer player, RegionPhase phase,
+            net.minecraft.core.BlockPos min, net.minecraft.core.BlockPos max,
+            net.minecraft.core.BlockPos pausedPos) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
+                new RegionStatusPayload(phase.id(), min.asLong(), max.asLong(),
+                        pausedPos != null, pausedPos == null ? 0L : pausedPos.asLong()));
     }
 
     static void openConfigScreen(ServerPlayer player) {
@@ -210,6 +259,37 @@ public final class NetworkHandler {
         context.setPacketHandled(true);
     }
 
+    private static void handleRegionSelect(RegionSelectPayload payload, Supplier<NetworkEvent.Context> supplier) {
+        NetworkEvent.Context context = supplier.get();
+        context.enqueueWork(() -> {
+            ServerPlayer player = context.getSender();
+            if (player != null) {
+                ChainEvents.selectRegion(player, net.minecraft.core.BlockPos.of(payload.first()),
+                        net.minecraft.core.BlockPos.of(payload.second()));
+            }
+        });
+        context.setPacketHandled(true);
+    }
+
+    private static void handleRegionControl(RegionControlPayload payload, Supplier<NetworkEvent.Context> supplier) {
+        NetworkEvent.Context context = supplier.get();
+        context.enqueueWork(() -> {
+            ServerPlayer player = context.getSender();
+            if (player != null) {
+                ChainEvents.controlRegion(player, payload.action(), payload.autoSkip());
+            }
+        });
+        context.setPacketHandled(true);
+    }
+
+    private static void handleRegionStatus(RegionStatusPayload payload, Supplier<NetworkEvent.Context> supplier) {
+        NetworkEvent.Context context = supplier.get();
+        context.enqueueWork(() -> RegionClientState.setActiveRegion(RegionPhase.fromId(payload.phase()),
+                net.minecraft.core.BlockPos.of(payload.min()), net.minecraft.core.BlockPos.of(payload.max()),
+                payload.hasPaused() ? net.minecraft.core.BlockPos.of(payload.paused()) : null));
+        context.setPacketHandled(true);
+    }
+
     private static void handleConfigSnapshot(ConfigSnapshotPayload payload,
             Supplier<NetworkEvent.Context> supplier) {
         NetworkEvent.Context context = supplier.get();
@@ -297,6 +377,15 @@ public final class NetworkHandler {
     }
 
     private record BlastStopPayload() {
+    }
+
+    private record RegionSelectPayload(long first, long second) {
+    }
+
+    private record RegionControlPayload(int action, boolean autoSkip) {
+    }
+
+    private record RegionStatusPayload(int phase, long min, long max, boolean hasPaused, long paused) {
     }
 
     public record ConfigSnapshotPayload(int maxNormalBlocks, int maxNormalBlocksPerTick,

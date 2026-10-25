@@ -21,6 +21,12 @@ public final class VeinMinerPlusClientEvents {
     public static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         Config.resetClientBlacklist();
         VeinMinerPlusClient.resetBlastDropTargetRequest();
+        RegionClientState.clear();
+    }
+
+    @SubscribeEvent
+    public static void onPlayerClone(ClientPlayerNetworkEvent.Clone event) {
+        RegionClientState.clear();
     }
 
     @SubscribeEvent
@@ -53,8 +59,16 @@ public final class VeinMinerPlusClientEvents {
                     && Minecraft.getInstance().level != null
                     && Minecraft.getInstance().screen == null) {
                 VeinMinerPlusClient.clientMode = ChainMode.XRAY;
+                RegionClientState.clearFirstCorner();
                 NetworkHandler.sendModeChange(VeinMinerPlusClient.clientMode);
                 Minecraft.getInstance().setScreen(new XraySelectionScreen());
+            }
+            return;
+        }
+
+        if (VeinMinerPlusClient.REGION_MENU_KEY.matches(event.getKey(), event.getScanCode())) {
+            if (event.getAction() == GLFW.GLFW_PRESS) {
+                VeinMinerPlusClient.openRegionControlScreen();
             }
             return;
         }
@@ -86,7 +100,7 @@ public final class VeinMinerPlusClientEvents {
         }
 
         int direction = event.getScrollDelta() > 0.0D ? -1 : 1;
-        VeinMinerPlusClient.clientMode = ChainMode.cycle(VeinMinerPlusClient.clientMode, direction);
+        VeinMinerPlusClient.setClientMode(ChainMode.cycle(VeinMinerPlusClient.clientMode, direction));
         NetworkHandler.sendModeChange(VeinMinerPlusClient.clientMode);
         event.setCanceled(true);
     }
@@ -110,5 +124,6 @@ public final class VeinMinerPlusClientEvents {
     @SubscribeEvent
     public static void onRenderLevel(RenderLevelStageEvent event) {
         XrayClientState.render(event);
+        RegionClientState.render(event);
     }
 }

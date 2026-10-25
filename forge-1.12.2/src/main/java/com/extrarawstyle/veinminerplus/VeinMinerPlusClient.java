@@ -56,8 +56,11 @@ public final class VeinMinerPlusClient {
             Keyboard.KEY_RETURN, "key.categories.veinminerplus");
     static final KeyBinding XRAY_KEY = new KeyBinding("key.veinminerplus.xray", Keyboard.KEY_APOSTROPHE,
             "key.categories.veinminerplus");
+    static final KeyBinding REGION_MENU_KEY = new KeyBinding("key.veinminerplus.region_menu", Keyboard.KEY_R,
+            "key.categories.veinminerplus");
     static ChainMode clientMode = ChainMode.NORMAL;
     private static int clientNormalLimit = Config.DEFAULT_MAX_NORMAL_BLOCKS;
+    private static World regionWorld;
     private static World estimatedWorld;
     private static BlockPos estimatedOrigin;
     private static Block estimatedBlock;
@@ -70,6 +73,7 @@ public final class VeinMinerPlusClient {
     private static boolean keyStateSent;
     private static boolean bypassAeStorageSent;
     private static boolean blastTargetChordHeld;
+    private static boolean regionPickChordHeld;
     private static boolean blastTargetKeySuppressed;
     private static ChainMode pendingBlastTargetMode;
     private static boolean registered;
@@ -92,6 +96,10 @@ public final class VeinMinerPlusClient {
     public static void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase == TickEvent.Phase.END) {
             Minecraft minecraft = Minecraft.getMinecraft();
+            if (minecraft.world != regionWorld) {
+                RegionClientState.clear();
+                regionWorld = minecraft.world;
+            }
             if (minecraft.player == null || minecraft.world == null) {
                 clearChainProgress();
                 lowTpsRadiusNotice = null;
@@ -100,6 +108,7 @@ public final class VeinMinerPlusClient {
                 keyStateSent = false;
                 bypassAeStorageSent = false;
                 blastTargetChordHeld = false;
+                regionPickChordHeld = false;
                 blastTargetKeySuppressed = false;
                 pendingBlastTargetMode = null;
                 whitelistSelectionScreen = null;
@@ -107,6 +116,7 @@ public final class VeinMinerPlusClient {
                 whitelistSelectionActive = false;
                 blacklistSelection = false;
                 Config.resetClientBlacklist();
+                RegionClientState.clear();
                 estimatedWorld = null;
                 estimatedOrigin = null;
                 estimatedBlock = null;
@@ -139,6 +149,7 @@ public final class VeinMinerPlusClient {
             ClientRegistry.registerKeyBinding(COPY_ORE_TAGS_KEY);
             ClientRegistry.registerKeyBinding(WHITELIST_SELECT_KEY);
             ClientRegistry.registerKeyBinding(XRAY_KEY);
+            ClientRegistry.registerKeyBinding(REGION_MENU_KEY);
             registered = true;
         }
     }
@@ -155,9 +166,14 @@ public final class VeinMinerPlusClient {
             // a later selection unexpectedly.
         }
         Minecraft minecraft = Minecraft.getMinecraft();
+        if (REGION_MENU_KEY.isPressed()) {
+            openRegionControlScreen();
+            return;
+        }
         if (XRAY_KEY.isPressed() && minecraft.player != null && minecraft.world != null
                 && minecraft.currentScreen == null) {
             clientMode = ChainMode.XRAY;
+            RegionClientState.clearFirstCorner();
             NetworkHandler.sendModeChange(clientMode);
             minecraft.displayGuiScreen(new XraySelectionScreen());
             return;
@@ -356,7 +372,65 @@ public final class VeinMinerPlusClient {
         }
     }
 
+    /**
+     * One chord press does exactly one stage transition: pick the first corner,
+     * submit both corners, or start/resume the registered region. While the run
+     * is active the chord does nothing, so pressing it again cannot restart it.
+     */
+    static void openRegionControlScreen() {
+        Minecraft minecraft = Minecraft.getMinecraft();
+        if (minecraft.player == null || minecraft.world == null || minecraft.currentScreen != null) {
+            return;
+        }
+        releaseKeyState();
+        minecraft.displayGuiScreen(new RegionControlScreen());
+    }
+
+    private static void selectRegionCorner(Minecraft minecraft) {
+        BlockPos first = RegionClientState.firstCorner();
+        if (first == null) {
+            if (RegionClientState.phase() != RegionPhase.NONE) {
+                // The region is already on screen; the chord opens the control
+                // panel instead of starting it blindly.
+                openRegionControlScreen();
+                return;
+            }
+            BlockPos aimed = aimedBlockPos(minecraft);
+            if (aimed == null) {
+                showClipboardMessage(minecraft, "message.veinminerplus.region_no_block");
+                return;
+            }
+            RegionClientState.begin(aimed);
+            showClipboardMessage(minecraft, "message.veinminerplus.region_first_point",
+                    String.valueOf(aimed.getX()), String.valueOf(aimed.getY()), String.valueOf(aimed.getZ()));
+            return;
+        }
+
+        BlockPos aimed = aimedBlockPos(minecraft);
+        if (aimed == null) {
+            showClipboardMessage(minecraft, "message.veinminerplus.region_no_block");
+            return;
+        }
+        RegionClientState.clearFirstCorner();
+        NetworkHandler.sendRegionSelect(first, aimed);
+        showClipboardMessage(minecraft, "message.veinminerplus.region_confirmed",
+                String.valueOf(Math.abs(aimed.getX() - first.getX()) + 1),
+                String.valueOf(Math.abs(aimed.getY() - first.getY()) + 1),
+                String.valueOf(Math.abs(aimed.getZ() - first.getZ()) + 1));
+    }
+
+    private static BlockPos aimedBlockPos(Minecraft minecraft) {
+        RayTraceResult hit = minecraft.objectMouseOver;
+        if (hit == null || hit.typeOfHit != RayTraceResult.Type.BLOCK) {
+            return null;
+        }
+        return hit.getBlockPos().toImmutable();
+    }
+
     static void setClientMode(ChainMode mode) {
+        if (mode != ChainMode.REGION) {
+            RegionClientState.clearFirstCorner();
+        }
         clientMode = mode;
     }
 
@@ -478,16 +552,35 @@ public final class VeinMinerPlusClient {
         } else if (!blastTargetChordHeld) {
             blastTargetChordHeld = true;
             if (minecraft.player != null && minecraft.world != null && minecraft.currentScreen == null
-                    && !whitelistSelectionActive && clientMode.isBlast() && pendingBlastTargetMode == null) {
-                blastTargetKeySuppressed = true;
-                releaseKeyState();
-                pendingBlastTargetMode = clientMode;
-                NetworkHandler.requestBlastTarget(clientMode);
+                    && !whitelistSelectionActive && pendingBlastTargetMode == null) {
+                if (clientMode.isBlast()) {
+                    blastTargetKeySuppressed = true;
+                    releaseKeyState();
+                    pendingBlastTargetMode = clientMode;
+                    NetworkHandler.requestBlastTarget(clientMode);
+                } else if (clientMode == ChainMode.REGION) {
+                    // Same chord stages the region picker: pick, submit, start,
+                    // or resume, one step per press.
+                    releaseKeyState();
+                    selectRegionCorner(minecraft);
+                }
             }
         }
+        // In region mode the chain key is a plain picker: one press per stage
+        // (first corner, second corner, open the control panel). It never
+        // mines there, so no chord is needed.
+        boolean pickChord = chainDown && !GuiScreen.isCtrlKeyDown() && !GuiScreen.isShiftKeyDown();
+        if (minecraft.player != null && minecraft.world != null && minecraft.currentScreen == null
+                && !whitelistSelectionActive && clientMode == ChainMode.REGION
+                && pickChord && !regionPickChordHeld) {
+            releaseKeyState();
+            selectRegionCorner(minecraft);
+        }
+        regionPickChordHeld = pickChord;
         boolean held = minecraft.player != null && minecraft.world != null && minecraft.currentScreen == null
-                && CHAIN_KEY.isKeyDown() && !(clientMode.isBlast() && chord) && !blastTargetKeySuppressed
-                && pendingBlastTargetMode == null;
+                && CHAIN_KEY.isKeyDown() && !(clientMode.isBlast() && chord)
+                && clientMode != ChainMode.REGION
+                && !blastTargetKeySuppressed && pendingBlastTargetMode == null;
         boolean bypassAeStorage = held && (AE_STORAGE_BYPASS_KEY.isKeyDown()
                 || (AE_STORAGE_BYPASS_KEY.getKeyCode() == Keyboard.KEY_LSHIFT
                         && Keyboard.isKeyDown(Keyboard.KEY_RSHIFT)));
