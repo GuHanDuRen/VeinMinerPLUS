@@ -14,7 +14,7 @@ import net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper;
 import net.minecraftforge.fml.relauncher.Side;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "10";
+    private static final String PROTOCOL_VERSION = "11";
     public static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     public static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -409,6 +409,7 @@ public final class NetworkHandler {
         public boolean blastManhattan;
         public boolean blastAutoReduceRadius;
         public boolean consumeHunger;
+        public boolean clearFluids;
         public int mode;
         public String blockWhitelist;
         public String blockBlacklist;
@@ -427,6 +428,7 @@ public final class NetworkHandler {
             blastManhattan = Config.blastManhattan;
             blastAutoReduceRadius = Config.blastAutoReduceRadius;
             consumeHunger = Config.consumeHunger;
+            clearFluids = Config.clearFluids;
             mode = ChainEvents.getMode(player).id();
             blockWhitelist = Config.whitelistText();
             blockBlacklist = Config.blacklistText();
@@ -444,6 +446,7 @@ public final class NetworkHandler {
             blastManhattan = buf.readBoolean();
             blastAutoReduceRadius = buf.readBoolean();
             consumeHunger = buf.readBoolean();
+            clearFluids = buf.readBoolean();
             mode = buf.readInt();
             blockWhitelist = readWhitelist(buf, ruleTextLimit());
             blockBlacklist = readWhitelist(buf, ruleTextLimit());
@@ -461,6 +464,7 @@ public final class NetworkHandler {
             buf.writeBoolean(blastManhattan);
             buf.writeBoolean(blastAutoReduceRadius);
             buf.writeBoolean(consumeHunger);
+            buf.writeBoolean(clearFluids);
             buf.writeInt(mode);
             writeWhitelist(buf, blockWhitelist, ruleTextLimit());
             writeWhitelist(buf, blockBlacklist, ruleTextLimit());
@@ -478,8 +482,8 @@ public final class NetworkHandler {
         public ConfigUpdateMessage(int maxNormalBlocks, int maxNormalBlocksPerTick, int maxBlastBlocks,
                 int maxBlastBlocksPerTick, int blastSearchDistance, int blastChunkScansPerTick,
                 int blastLowTpsThreshold,
-                boolean blastManhattan, boolean blastAutoReduceRadius, boolean consumeHunger, int mode,
-                String blockWhitelist, String blockBlacklist) {
+                boolean blastManhattan, boolean blastAutoReduceRadius, boolean consumeHunger, boolean clearFluids,
+                int mode, String blockWhitelist, String blockBlacklist) {
             this.maxNormalBlocks = maxNormalBlocks;
             this.maxNormalBlocksPerTick = maxNormalBlocksPerTick;
             this.maxBlastBlocks = maxBlastBlocks;
@@ -490,6 +494,7 @@ public final class NetworkHandler {
             this.blastManhattan = blastManhattan;
             this.blastAutoReduceRadius = blastAutoReduceRadius;
             this.consumeHunger = consumeHunger;
+            this.clearFluids = clearFluids;
             this.mode = mode;
             this.blockWhitelist = blockWhitelist;
             this.blockBlacklist = blockBlacklist;
@@ -831,6 +836,7 @@ public final class NetworkHandler {
                             Config.blastManhattan = message.blastManhattan;
                             Config.blastAutoReduceRadius = message.blastAutoReduceRadius;
                             Config.consumeHunger = message.consumeHunger;
+                            Config.clearFluids = message.clearFluids;
                             Config.blockWhitelist = new java.util.ArrayList<String>(
                                     Config.parseWhitelistText(message.blockWhitelist));
                             Config.blockBlacklist = new java.util.ArrayList<String>(

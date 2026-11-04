@@ -11,7 +11,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "12";
+    private static final String PROTOCOL_VERSION = "13";
     static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -159,6 +159,7 @@ public final class NetworkHandler {
         Config.BLAST_MANHATTAN.set(payload.blastManhattan());
         Config.BLAST_AUTO_REDUCE_RADIUS.set(payload.blastAutoReduceRadius());
         Config.CONSUME_HUNGER.set(payload.consumeHunger());
+        Config.CLEAR_FLUIDS.set(payload.clearFluids());
         Config.BLOCK_WHITELIST.set(Config.parseWhitelistText(payload.blockWhitelist()));
         Config.BLOCK_BLACKLIST.set(Config.parseWhitelistText(payload.blockBlacklist()));
         Config.DEFAULT_MODE.set(Mth.clamp(payload.mode(), 0, ChainMode.values().length - 1));
@@ -275,7 +276,8 @@ public final class NetworkHandler {
             int maxBlastBlocks, int maxBlastBlocksPerTick, int blastSearchDistance,
             int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
             boolean blastAutoReduceRadius,
-            boolean consumeHunger, int mode, String blockWhitelist, String blockBlacklist) implements CustomPacketPayload {
+            boolean consumeHunger, boolean clearFluids, int mode, String blockWhitelist,
+            String blockBlacklist) implements CustomPacketPayload {
         public static final Type<ConfigSnapshotPayload> TYPE = new Type<>(
                 ResourceLocation.fromNamespaceAndPath(VeinMinerPlus.MODID, "config_snapshot"));
         public static final StreamCodec<RegistryFriendlyByteBuf, ConfigSnapshotPayload> STREAM_CODEC = StreamCodec.of(
@@ -288,6 +290,7 @@ public final class NetworkHandler {
                     Config.BLAST_CHUNK_SCANS_PER_TICK.getAsInt(),
                     Config.BLAST_LOW_TPS_THRESHOLD.getAsInt(), Config.BLAST_MANHATTAN.getAsBoolean(),
                     Config.BLAST_AUTO_REDUCE_RADIUS.getAsBoolean(), Config.CONSUME_HUNGER.getAsBoolean(),
+                    Config.CLEAR_FLUIDS.getAsBoolean(),
                     ChainEvents.getMode(player).id(), Config.whitelistText(), Config.blacklistText());
         }
 
@@ -393,7 +396,8 @@ public final class NetworkHandler {
             int maxBlastBlocks, int maxBlastBlocksPerTick, int blastSearchDistance,
             int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
             boolean blastAutoReduceRadius,
-            boolean consumeHunger, int mode, String blockWhitelist, String blockBlacklist) implements CustomPacketPayload {
+            boolean consumeHunger, boolean clearFluids, int mode, String blockWhitelist,
+            String blockBlacklist) implements CustomPacketPayload {
         public static final Type<ConfigUpdatePayload> TYPE = new Type<>(
                 ResourceLocation.fromNamespaceAndPath(VeinMinerPlus.MODID, "config_update"));
         public static final StreamCodec<RegistryFriendlyByteBuf, ConfigUpdatePayload> STREAM_CODEC = StreamCodec.of(
@@ -409,7 +413,8 @@ public final class NetworkHandler {
         writeConfig(buffer, payload.maxNormalBlocks(), payload.maxNormalBlocksPerTick(), payload.maxBlastBlocks(),
                 payload.maxBlastBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
                 payload.blastLowTpsThreshold(),
-                payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(), payload.mode(),
+                payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(),
+                payload.clearFluids(), payload.mode(),
                 payload.blockWhitelist(), payload.blockBlacklist(), MAX_CONFIG_SNAPSHOT_TEXT_LENGTH);
     }
 
@@ -419,14 +424,16 @@ public final class NetworkHandler {
                 values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.blastSearchDistance(),
                 values.blastChunkScansPerTick(), values.blastLowTpsThreshold(), values.blastManhattan(),
                 values.blastAutoReduceRadius(),
-                values.consumeHunger(), values.mode(), values.blockWhitelist(), values.blockBlacklist());
+                values.consumeHunger(), values.clearFluids(), values.mode(), values.blockWhitelist(),
+                values.blockBlacklist());
     }
 
     private static void writeConfigUpdate(RegistryFriendlyByteBuf buffer, ConfigUpdatePayload payload) {
         writeConfig(buffer, payload.maxNormalBlocks(), payload.maxNormalBlocksPerTick(), payload.maxBlastBlocks(),
                 payload.maxBlastBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
                 payload.blastLowTpsThreshold(),
-                payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(), payload.mode(),
+                payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(),
+                payload.clearFluids(), payload.mode(),
                 payload.blockWhitelist(), payload.blockBlacklist(), MAX_WHITELIST_TEXT_LENGTH);
     }
 
@@ -436,14 +443,15 @@ public final class NetworkHandler {
                 values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.blastSearchDistance(),
                 values.blastChunkScansPerTick(), values.blastLowTpsThreshold(), values.blastManhattan(),
                 values.blastAutoReduceRadius(),
-                values.consumeHunger(), values.mode(), values.blockWhitelist(), values.blockBlacklist());
+                values.consumeHunger(), values.clearFluids(), values.mode(), values.blockWhitelist(),
+                values.blockBlacklist());
     }
 
     private static void writeConfig(RegistryFriendlyByteBuf buffer, int maxNormalBlocks,
             int maxNormalBlocksPerTick, int maxBlastBlocks, int maxBlastBlocksPerTick,
             int blastSearchDistance, int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
-            boolean blastAutoReduceRadius, boolean consumeHunger, int mode, String blockWhitelist,
-            String blockBlacklist, int textLimit) {
+            boolean blastAutoReduceRadius, boolean consumeHunger, boolean clearFluids, int mode,
+            String blockWhitelist, String blockBlacklist, int textLimit) {
         buffer.writeVarInt(maxNormalBlocks);
         buffer.writeVarInt(maxNormalBlocksPerTick);
         buffer.writeVarInt(maxBlastBlocks);
@@ -454,6 +462,7 @@ public final class NetworkHandler {
         buffer.writeBoolean(blastManhattan);
         buffer.writeBoolean(blastAutoReduceRadius);
         buffer.writeBoolean(consumeHunger);
+        buffer.writeBoolean(clearFluids);
         buffer.writeVarInt(mode);
         buffer.writeUtf(blockWhitelist == null ? "" : blockWhitelist, textLimit);
         buffer.writeUtf(blockBlacklist == null ? "" : blockBlacklist, textLimit);
@@ -462,13 +471,14 @@ public final class NetworkHandler {
     private static ConfigValues readConfig(RegistryFriendlyByteBuf buffer, int textLimit) {
         return new ConfigValues(buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(),
                 buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(), buffer.readBoolean(), buffer.readBoolean(),
-                buffer.readBoolean(), buffer.readVarInt(), buffer.readUtf(textLimit), buffer.readUtf(textLimit));
+                buffer.readBoolean(), buffer.readBoolean(), buffer.readVarInt(), buffer.readUtf(textLimit),
+                buffer.readUtf(textLimit));
     }
 
     private record ConfigValues(int maxNormalBlocks, int maxNormalBlocksPerTick, int maxBlastBlocks,
             int maxBlastBlocksPerTick, int blastSearchDistance, int blastChunkScansPerTick,
             int blastLowTpsThreshold,
-            boolean blastManhattan, boolean blastAutoReduceRadius, boolean consumeHunger, int mode,
-            String blockWhitelist, String blockBlacklist) {
+            boolean blastManhattan, boolean blastAutoReduceRadius, boolean consumeHunger, boolean clearFluids,
+            int mode, String blockWhitelist, String blockBlacklist) {
     }
 }

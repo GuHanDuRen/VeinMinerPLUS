@@ -14,7 +14,7 @@ import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.simple.SimpleChannel;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "10";
+    private static final String PROTOCOL_VERSION = "11";
     static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -321,6 +321,7 @@ public final class NetworkHandler {
                 Config.BLAST_MANHATTAN.set(payload.blastManhattan());
                 Config.BLAST_AUTO_REDUCE_RADIUS.set(payload.blastAutoReduceRadius());
                 Config.CONSUME_HUNGER.set(payload.consumeHunger());
+                Config.CLEAR_FLUIDS.set(payload.clearFluids());
                 Config.BLOCK_WHITELIST.set(Config.parseWhitelistText(payload.blockWhitelist()));
                 Config.BLOCK_BLACKLIST.set(Config.parseWhitelistText(payload.blockBlacklist()));
                 Config.DEFAULT_MODE.set(Mth.clamp(payload.mode(), 0, ChainMode.values().length - 1));
@@ -392,14 +393,15 @@ public final class NetworkHandler {
             int maxBlastBlocks, int maxBlastBlocksPerTick, int blastSearchDistance,
             int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
             boolean blastAutoReduceRadius,
-            boolean consumeHunger, int mode, String blockWhitelist, String blockBlacklist) {
+            boolean consumeHunger, boolean clearFluids, int mode, String blockWhitelist, String blockBlacklist) {
         static ConfigSnapshotPayload current(ServerPlayer player) {
             return new ConfigSnapshotPayload(Config.MAX_NORMAL_BLOCKS.get(), Config.MAX_NORMAL_BLOCKS_PER_TICK.get(),
                     Config.MAX_BLAST_BLOCKS.get(), Config.MAX_BLAST_BLOCKS_PER_TICK.get(),
                     Config.BLAST_SEARCH_DISTANCE.get(), Config.BLAST_CHUNK_SCANS_PER_TICK.get(),
                     Config.BLAST_LOW_TPS_THRESHOLD.get(),
                     Config.BLAST_MANHATTAN.get(), Config.BLAST_AUTO_REDUCE_RADIUS.get(),
-                    Config.CONSUME_HUNGER.get(), ChainEvents.getMode(player).id(), Config.whitelistText(),
+                    Config.CONSUME_HUNGER.get(), Config.CLEAR_FLUIDS.get(), ChainEvents.getMode(player).id(),
+                    Config.whitelistText(),
                     Config.blacklistText());
         }
     }
@@ -408,7 +410,7 @@ public final class NetworkHandler {
             int maxBlastBlocks, int maxBlastBlocksPerTick, int blastSearchDistance,
             int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
             boolean blastAutoReduceRadius,
-            boolean consumeHunger, int mode, String blockWhitelist, String blockBlacklist) {
+            boolean consumeHunger, boolean clearFluids, int mode, String blockWhitelist, String blockBlacklist) {
     }
 
     private static void writeConfigSnapshot(ConfigSnapshotPayload payload, net.minecraft.network.FriendlyByteBuf buffer) {
@@ -416,7 +418,8 @@ public final class NetworkHandler {
                 payload.maxNormalBlocks(), payload.maxNormalBlocksPerTick(), payload.maxBlastBlocks(),
                 payload.maxBlastBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
                 payload.blastLowTpsThreshold(),
-                payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(), payload.mode(),
+                payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(),
+                payload.clearFluids(), payload.mode(),
                 payload.blockWhitelist(), payload.blockBlacklist());
     }
 
@@ -426,7 +429,8 @@ public final class NetworkHandler {
                 values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.blastSearchDistance(),
                 values.blastChunkScansPerTick(), values.blastLowTpsThreshold(), values.blastManhattan(),
                 values.blastAutoReduceRadius(),
-                values.consumeHunger(), values.mode(), values.blockWhitelist(), values.blockBlacklist());
+                values.consumeHunger(), values.clearFluids(), values.mode(), values.blockWhitelist(),
+                values.blockBlacklist());
     }
 
     private static void writeConfigUpdate(ConfigUpdatePayload payload, net.minecraft.network.FriendlyByteBuf buffer) {
@@ -434,7 +438,8 @@ public final class NetworkHandler {
                 payload.maxNormalBlocks(), payload.maxNormalBlocksPerTick(), payload.maxBlastBlocks(),
                 payload.maxBlastBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
                 payload.blastLowTpsThreshold(),
-                payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(), payload.mode(),
+                payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(),
+                payload.clearFluids(), payload.mode(),
                 payload.blockWhitelist(), payload.blockBlacklist());
     }
 
@@ -444,14 +449,15 @@ public final class NetworkHandler {
                 values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.blastSearchDistance(),
                 values.blastChunkScansPerTick(), values.blastLowTpsThreshold(), values.blastManhattan(),
                 values.blastAutoReduceRadius(),
-                values.consumeHunger(), values.mode(), values.blockWhitelist(), values.blockBlacklist());
+                values.consumeHunger(), values.clearFluids(), values.mode(), values.blockWhitelist(),
+                values.blockBlacklist());
     }
 
     private static void writeConfig(net.minecraft.network.FriendlyByteBuf buffer, int maxTextLength, int maxNormalBlocks,
             int maxNormalBlocksPerTick, int maxBlastBlocks, int maxBlastBlocksPerTick,
             int blastSearchDistance, int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
-            boolean blastAutoReduceRadius, boolean consumeHunger, int mode, String blockWhitelist,
-            String blockBlacklist) {
+            boolean blastAutoReduceRadius, boolean consumeHunger, boolean clearFluids, int mode,
+            String blockWhitelist, String blockBlacklist) {
         buffer.writeVarInt(maxNormalBlocks);
         buffer.writeVarInt(maxNormalBlocksPerTick);
         buffer.writeVarInt(maxBlastBlocks);
@@ -462,6 +468,7 @@ public final class NetworkHandler {
         buffer.writeBoolean(blastManhattan);
         buffer.writeBoolean(blastAutoReduceRadius);
         buffer.writeBoolean(consumeHunger);
+        buffer.writeBoolean(clearFluids);
         buffer.writeVarInt(mode);
         buffer.writeUtf(blockWhitelist == null ? "" : blockWhitelist, maxTextLength);
         buffer.writeUtf(blockBlacklist == null ? "" : blockBlacklist, maxTextLength);
@@ -470,13 +477,13 @@ public final class NetworkHandler {
     private static ConfigValues readConfig(net.minecraft.network.FriendlyByteBuf buffer, int maxTextLength) {
         return new ConfigValues(buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(),
                 buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(), buffer.readBoolean(), buffer.readBoolean(),
-                buffer.readBoolean(), buffer.readVarInt(), buffer.readUtf(maxTextLength),
+                buffer.readBoolean(), buffer.readBoolean(), buffer.readVarInt(), buffer.readUtf(maxTextLength),
                 buffer.readUtf(maxTextLength));
     }
 
     private record ConfigValues(int maxNormalBlocks, int maxNormalBlocksPerTick, int maxBlastBlocks,
             int maxBlastBlocksPerTick, int blastSearchDistance, int blastChunkScansPerTick, int blastLowTpsThreshold,
-            boolean blastManhattan, boolean blastAutoReduceRadius, boolean consumeHunger, int mode,
-            String blockWhitelist, String blockBlacklist) {
+            boolean blastManhattan, boolean blastAutoReduceRadius, boolean consumeHunger, boolean clearFluids,
+            int mode, String blockWhitelist, String blockBlacklist) {
     }
 }

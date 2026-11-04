@@ -82,6 +82,7 @@ public class VeinMinerConfigScreen extends GuiScreen {
     private boolean manhattan;
     private boolean autoReduce;
     private boolean consumeHunger;
+    private boolean clearFluids;
     private ChainMode mode;
 
     public VeinMinerConfigScreen(NetworkHandler.ConfigSnapshotMessage initial) {
@@ -89,6 +90,7 @@ public class VeinMinerConfigScreen extends GuiScreen {
         manhattan = initial.blastManhattan;
         autoReduce = initial.blastAutoReduceRadius;
         consumeHunger = initial.consumeHunger;
+        clearFluids = initial.clearFluids;
         mode = ChainMode.fromOrdinal(initial.mode);
     }
 
@@ -129,6 +131,8 @@ public class VeinMinerConfigScreen extends GuiScreen {
                 toggle("screen.veinminerplus.config.manhattan", manhattan)));
         buttonList.add(new GuiButton(101, left + columnWidth + COLUMN_GAP, buttonRow1, columnWidth, buttonHeight,
                 toggle("screen.veinminerplus.config.auto_radius", autoReduce)));
+        buttonList.add(new GuiButton(108, left + columnWidth + COLUMN_GAP, blastRow2, columnWidth, buttonHeight,
+                toggle("screen.veinminerplus.config.clear_fluids", clearFluids)));
 
         // Performance Section
         int perfTop = buttonRow1 + fieldRowHeight + SECTION_SPACING;
@@ -180,7 +184,7 @@ public class VeinMinerConfigScreen extends GuiScreen {
             field.setVisible(!editingRules);
         }
         for (GuiButton button : buttonList) {
-            if (button.id >= 100 && button.id <= 103) {
+            if ((button.id >= 100 && button.id <= 103) || button.id == 108) {
                 button.visible = !editingRules;
             } else if (button.id == 104 || button.id == 105 || button.id == 106) {
                 button.visible = editingRules;
@@ -416,6 +420,9 @@ public class VeinMinerConfigScreen extends GuiScreen {
         } else if (button.id == 103) {
             mode = ChainMode.cycle(mode, 1);
             button.displayString = modeText();
+        } else if (button.id == 108) {
+            clearFluids = !clearFluids;
+            button.displayString = toggle("screen.veinminerplus.config.clear_fluids", clearFluids);
         } else if (button.id == 104) {
             beginWhitelistSelection();
         } else if (button.id == 105) {
@@ -517,6 +524,7 @@ public class VeinMinerConfigScreen extends GuiScreen {
         manhattan = Config.DEFAULT_BLAST_MANHATTAN;
         autoReduce = Config.DEFAULT_BLAST_AUTO_REDUCE_RADIUS;
         consumeHunger = Config.DEFAULT_CONSUME_HUNGER;
+        clearFluids = Config.DEFAULT_CLEAR_FLUIDS;
         mode = ChainMode.fromOrdinal(Config.DEFAULT_MODE_ORDINAL);
         whitelistDraft = joinWhitelistLines(Config.DEFAULT_BLOCK_WHITELIST);
         blacklistDraft = "";
@@ -530,6 +538,8 @@ public class VeinMinerConfigScreen extends GuiScreen {
                 button.displayString = toggle("screen.veinminerplus.config.consume_hunger", consumeHunger);
             } else if (button.id == 103) {
                 button.displayString = modeText();
+            } else if (button.id == 108) {
+                button.displayString = toggle("screen.veinminerplus.config.clear_fluids", clearFluids);
             }
         }
     }
@@ -548,7 +558,8 @@ public class VeinMinerConfigScreen extends GuiScreen {
         String whitelist = String.join("\n", Config.parseWhitelistText(whitelistText()));
         String blacklist = String.join("\n", Config.parseWhitelistText(blacklistText()));
         NetworkHandler.sendConfigUpdate(new NetworkHandler.ConfigUpdateMessage(normal, normalTick, blast, blastTick,
-                distance, scanPerTick, lowTps, manhattan, autoReduce, consumeHunger, mode.id(), whitelist, blacklist));
+                distance, scanPerTick, lowTps, manhattan, autoReduce, consumeHunger, clearFluids, mode.id(),
+                whitelist, blacklist));
         VeinMinerPlusClient.setClientMode(mode);
         mc.displayGuiScreen(null);
     }

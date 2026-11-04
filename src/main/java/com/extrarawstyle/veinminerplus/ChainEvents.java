@@ -37,6 +37,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -45,6 +47,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.common.CommonHooks;
 import net.neoforged.neoforge.event.EventHooks;
 import net.neoforged.neoforge.event.TagsUpdatedEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -631,6 +634,10 @@ public final class ChainEvents {
         if (Config.isBlockBlacklisted(state)) {
             return "blacklisted";
         }
+        // 流体永远不算可挖掘目标，区域模式在计数前自行处理它们。
+        if (state.getBlock() instanceof LiquidBlock) {
+            return "fluid";
+        }
         if (mode == ChainMode.XRAY) {
             return "mode unavailable";
         }
@@ -846,6 +853,22 @@ public final class ChainEvents {
             ChainMode mode, Set<String> whitelist) {
         BlockState state = level.getBlockState(pos);
         return breakOne(level, player, pos, targetBlock, mode, whitelist, state);
+    }
+
+    /**
+     * 区域爆破清除水或岩浆。流体不能走 destroyBlock 路径，这里直接置为空气；
+     * flag 2 只同步客户端、不触发相邻更新，避免自上而下挖掘时旁边的流体回填。
+     */
+    private static boolean clearFluid(ServerLevel level, ServerPlayer player, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        if (!(state.getBlock() instanceof LiquidBlock) || !level.mayInteract(player, pos)
+                || player.blockActionRestricted(level, pos, player.gameMode.getGameModeForPlayer())) {
+            return false;
+        }
+        if (CommonHooks.fireBlockBreak(level, player.gameMode.getGameModeForPlayer(), player, pos, state).isCanceled()) {
+            return false;
+        }
+        return level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
     }
 
     private static void showHungerProtectionEffect(ServerPlayer player) {
@@ -1411,6 +1434,23 @@ public final class ChainEvents {
                     // Blocked and non-block blocks are never the reason to stop.
                     continue;
                 }
+                // 水与岩浆不产出掉落、不消耗饥饿，关闭开关时按空气处理。
+                boolean fluid = state.getBlock() instanceof LiquidBlock;
+                if (fluid && mode == ChainMode.REGION) {
+                    if (Config.CLEAR_FLUIDS.getAsBoolean()) {
+                        if (!clearFluid(level, player, candidate)) {
+                            if (autoSkip) {
+                                skipped.add(candidate);
+                                continue;
+                            }
+                            pause(candidate);
+                            return;
+                        }
+                        brokenCount++;
+                        breaks++;
+                    }
+                    continue;
+                }
                 if (!player.isCreative() && !EventHooks.doPlayerHarvestCheck(player, state, level, candidate)) {
                     if (autoSkip) {
                         skipped.add(candidate);
@@ -1474,6 +1514,18 @@ public final class ChainEvents {
             }
             BlockState state = getBlockStateForSearch(level, candidate, loadedChunks);
             if (state.isAir() || Config.isBlockBlacklisted(state) || isContainer(level, candidate, state)) {
+                return;
+            }
+            // 停摆的位置后来变成流体时同样按清除处理，不再走 breakOne。
+            if (state.getBlock() instanceof LiquidBlock) {
+                if (Config.CLEAR_FLUIDS.getAsBoolean()) {
+                    if (clearFluid(level, player, candidate)) {
+                        brokenCount++;
+                        showProgress(player, brokenCount, drops.itemCount);
+                    } else {
+                        skip(candidate);
+                    }
+                }
                 return;
             }
             if (!player.isCreative() && !EventHooks.doPlayerHarvestCheck(player, state, level, candidate)) {

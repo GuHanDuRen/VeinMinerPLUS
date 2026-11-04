@@ -160,12 +160,12 @@ public final class CompatibilityCheck {
 
     private static NetworkHandler.ConfigUpdatePayload update(String whitelist, String blacklist) {
         return new NetworkHandler.ConfigUpdatePayload(1024, 32, 32767, 64, 48, 8, 15,
-                true, true, false, ChainMode.BLAST_ORES.id(), whitelist, blacklist);
+                true, true, false, true, ChainMode.BLAST_ORES.id(), whitelist, blacklist);
     }
 
     private static NetworkHandler.ConfigSnapshotPayload snapshot(String whitelist, String blacklist) {
         return new NetworkHandler.ConfigSnapshotPayload(1024, 32, 32767, 64, 48, 8, 15,
-                true, true, false, ChainMode.BLAST_ORES.id(), whitelist, blacklist);
+                true, true, false, true, ChainMode.BLAST_ORES.id(), whitelist, blacklist);
     }
 
     private static <T> void roundTrip(StreamCodec<RegistryFriendlyByteBuf, T> codec, T payload) {

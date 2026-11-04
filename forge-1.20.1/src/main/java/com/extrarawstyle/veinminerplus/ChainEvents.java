@@ -37,6 +37,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -635,6 +637,10 @@ public final class ChainEvents {
         if (Config.isBlockBlacklisted(state)) {
             return "blacklisted";
         }
+        // 流体不是可开采目标，只有区域模式会在自己的循环里先行处理
+        if (state.getBlock() instanceof LiquidBlock) {
+            return "fluid";
+        }
         if (!level.mayInteract(player, pos)) {
             return "mayInteract=false";
         }
@@ -847,6 +853,21 @@ public final class ChainEvents {
             ChainMode mode, Set<String> whitelist) {
         BlockState state = level.getBlockState(pos);
         return breakOne(level, player, pos, targetBlock, mode, whitelist, state);
+    }
+
+    /**
+     * 直接清除水/熔岩方块。流体不能走 destroyBlock 流程，因此不产生掉落也不消耗饥饿。
+     * 使用 flag 2 只同步客户端、不触发邻近更新，避免相邻流体回填已走过的格子。
+     */
+    private static boolean clearFluid(ServerLevel level, ServerPlayer player, BlockPos pos) {
+        if (!(level.getBlockState(pos).getBlock() instanceof LiquidBlock) || !level.mayInteract(player, pos)
+                || player.blockActionRestricted(level, pos, player.gameMode.getGameModeForPlayer())) {
+            return false;
+        }
+        if (ForgeHooks.onBlockBreakEvent(level, player.gameMode.getGameModeForPlayer(), player, pos) == -1) {
+            return false;
+        }
+        return level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
     }
 
     private static void showHungerProtectionEffect(ServerPlayer player) {
@@ -1421,6 +1442,23 @@ public final class ChainEvents {
                     // Blocked and non-block blocks are never the reason to stop.
                     continue;
                 }
+                // 区域模式自行处理流体：清除时计入破坏预算，关闭时当作空气静默跳过
+                boolean fluid = state.getBlock() instanceof LiquidBlock;
+                if (fluid && mode == ChainMode.REGION) {
+                    if (Config.CLEAR_FLUIDS.get()) {
+                        if (!clearFluid(level, player, candidate)) {
+                            if (autoSkip) {
+                                skipped.add(candidate);
+                                continue;
+                            }
+                            pause(candidate);
+                            return;
+                        }
+                        brokenCount++;
+                        breaks++;
+                    }
+                    continue;
+                }
                 if (!player.isCreative() && !ForgeHooks.isCorrectToolForDrops(state, player)) {
                     if (autoSkip) {
                         skipped.add(candidate);
@@ -1484,6 +1522,18 @@ public final class ChainEvents {
             }
             BlockState state = getBlockStateForSearch(level, candidate, loadedChunks);
             if (state.isAir() || Config.isBlockBlacklisted(state) || isContainer(level, candidate, state)) {
+                return;
+            }
+            // 流体同样不走 breakOne，就地清除后直接结束本次重试
+            if (state.getBlock() instanceof LiquidBlock) {
+                if (Config.CLEAR_FLUIDS.get()) {
+                    if (clearFluid(level, player, candidate)) {
+                        brokenCount++;
+                        showProgress(player, brokenCount, drops.itemCount);
+                    } else {
+                        skip(candidate);
+                    }
+                }
                 return;
             }
             if (!player.isCreative() && !ForgeHooks.isCorrectToolForDrops(state, player)) {

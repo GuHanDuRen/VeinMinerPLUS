@@ -570,6 +570,10 @@ public final class ChainEvents {
         if (Config.isBlockBlacklisted(state)) {
             return "blacklisted";
         }
+        // 流体由区域模式自行处理；其余模式一律不把液体当作可破坏目标。
+        if (state.getMaterial().isLiquid()) {
+            return "fluid";
+        }
         if (mode == ChainMode.XRAY) {
             return "mode unavailable";
         }
@@ -838,6 +842,20 @@ public final class ChainEvents {
             ChainMode mode, Set<String> whitelist) {
         IBlockState state = world.getBlockState(pos);
         return breakOne(world, player, pos, state, targetBlock, mode, whitelist);
+    }
+
+    /**
+     * 清除区域内的流体。使用 flag 2（只同步客户端）而不是 flag 3：
+     * 区域按层自上而下扫描，邻居更新会让上层的水立刻回流填满刚清空的格子。
+     */
+    private static boolean clearFluid(WorldServer world, EntityPlayerMP player, BlockPos pos) {
+        if (!world.getBlockState(pos).getMaterial().isLiquid() || !world.isBlockModifiable(player, pos)) {
+            return false;
+        }
+        if (ForgeHooks.onBlockBreakEvent(world, player.interactionManager.getGameType(), player, pos) == -1) {
+            return false;
+        }
+        return world.setBlockState(pos, Blocks.AIR.getDefaultState(), 2);
     }
 
     // 性能优化：重载方法接收已获取的 BlockState，避免重复的 level.getBlockState() 调用
@@ -1392,6 +1410,23 @@ public final class ChainEvents {
                     // Blocked and non-block blocks are never the reason to stop.
                     continue;
                 }
+                // 流体不经过 tryHarvestBlock：它没有掉落，也不该消耗饱食度。
+                // 开启时直接清空，关闭时与空气一样静默跳过，绝不因此暂停任务。
+                if (state.getMaterial().isLiquid()) {
+                    if (Config.clearFluids) {
+                        if (!clearFluid(world, player, candidate)) {
+                            if (autoSkip) {
+                                skipped.add(candidate);
+                                continue;
+                            }
+                            pause(candidate);
+                            return;
+                        }
+                        brokenCount++;
+                        breaks++;
+                    }
+                    continue;
+                }
                 if (!player.isCreative() && !ForgeHooks.canHarvestBlock(state.getBlock(), player, world, candidate)) {
                     if (autoSkip) {
                         skipped.add(candidate);
@@ -1457,6 +1492,17 @@ public final class ChainEvents {
             IBlockState state = world.getBlockState(candidate);
             if (state.getBlock() == Blocks.AIR || Config.isBlockBlacklisted(state)
                     || isContainer(world, candidate)) {
+                return;
+            }
+            if (state.getMaterial().isLiquid()) {
+                if (Config.clearFluids) {
+                    if (clearFluid(world, player, candidate)) {
+                        brokenCount++;
+                        sendProgressIfReady();
+                    } else {
+                        skip(candidate);
+                    }
+                }
                 return;
             }
             if (!player.isCreative() && !ForgeHooks.canHarvestBlock(state.getBlock(), player, world, candidate)) {

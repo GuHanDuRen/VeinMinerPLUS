@@ -23,6 +23,7 @@ public final class Config {
     public static final boolean DEFAULT_BLAST_MANHATTAN = true;
     public static final boolean DEFAULT_BLAST_AUTO_REDUCE_RADIUS = true;
     public static final boolean DEFAULT_CONSUME_HUNGER = false;
+    public static final boolean DEFAULT_CLEAR_FLUIDS = true;
     public static final boolean DEFAULT_DEBUG_LOGGING = false;
     public static final int DEFAULT_MODE_ORDINAL = 0;
     public static final List<String> DEFAULT_BLOCK_WHITELIST = Collections.singletonList("*ore");
@@ -43,6 +44,7 @@ public final class Config {
     public static int blastLowTpsThreshold = DEFAULT_BLAST_LOW_TPS_THRESHOLD;
     public static boolean blastAutoReduceRadius = DEFAULT_BLAST_AUTO_REDUCE_RADIUS;
     public static boolean consumeHunger = DEFAULT_CONSUME_HUNGER;
+    public static boolean clearFluids = DEFAULT_CLEAR_FLUIDS;
     public static boolean debugLogging = DEFAULT_DEBUG_LOGGING;
     public static List<String> blockWhitelist = new ArrayList<String>(DEFAULT_BLOCK_WHITELIST);
     public static List<String> blockBlacklist = new ArrayList<String>(DEFAULT_BLOCK_BLACKLIST);
@@ -91,6 +93,8 @@ public final class Config {
                 DEFAULT_BLAST_AUTO_REDUCE_RADIUS, "Reduce blast radius when TPS is low.");
         consumeHunger = config.getBoolean("consumeHunger", category, DEFAULT_CONSUME_HUNGER,
                 "Whether chain mining consumes hunger.");
+        clearFluids = config.getBoolean("clearFluids", category, DEFAULT_CLEAR_FLUIDS,
+                "Whether region blasting clears water and lava inside the selected box.");
         debugLogging = config.getBoolean("debugLogging", category, DEFAULT_DEBUG_LOGGING,
                 "Enable temporary server-side diagnostics for chain mining.");
         String[] values = config.getStringList("blockWhitelist", category,
@@ -124,6 +128,7 @@ public final class Config {
         config.get(category, "blastLowTpsThreshold", DEFAULT_BLAST_LOW_TPS_THRESHOLD).set(blastLowTpsThreshold);
         config.get(category, "blastAutoReduceRadius", DEFAULT_BLAST_AUTO_REDUCE_RADIUS).set(blastAutoReduceRadius);
         config.get(category, "consumeHunger", DEFAULT_CONSUME_HUNGER).set(consumeHunger);
+        config.get(category, "clearFluids", DEFAULT_CLEAR_FLUIDS).set(clearFluids);
         config.get(category, "debugLogging", DEFAULT_DEBUG_LOGGING).set(debugLogging);
         config.get(category, "blockWhitelist",
                 DEFAULT_BLOCK_WHITELIST.toArray(new String[DEFAULT_BLOCK_WHITELIST.size()]))

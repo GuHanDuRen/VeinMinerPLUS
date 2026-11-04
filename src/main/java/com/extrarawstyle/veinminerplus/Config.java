@@ -19,6 +19,7 @@ public final class Config {
     public static final boolean DEFAULT_BLAST_MANHATTAN = true;
     public static final boolean DEFAULT_BLAST_AUTO_REDUCE_RADIUS = true;
     public static final boolean DEFAULT_CONSUME_HUNGER = false;
+    public static final boolean DEFAULT_CLEAR_FLUIDS = true;
     public static final boolean DEFAULT_DEBUG_LOGGING = false;
     public static final int DEFAULT_MODE_ORDINAL = 0;
     public static final List<String> DEFAULT_BLOCK_WHITELIST = List.of("*ore");
@@ -73,6 +74,10 @@ public final class Config {
     public static final ModConfigSpec.BooleanValue CONSUME_HUNGER = BUILDER
             .comment("Whether chain mining consumes hunger. Disabled by default.")
             .define("consumeHunger", DEFAULT_CONSUME_HUNGER);
+
+    public static final ModConfigSpec.BooleanValue CLEAR_FLUIDS = BUILDER
+            .comment("Whether region blasting clears water and lava blocks in the selected box.")
+            .define("clearFluids", DEFAULT_CLEAR_FLUIDS);
 
     public static final ModConfigSpec.BooleanValue DEBUG_LOGGING = BUILDER
             .comment("Enable temporary server-side diagnostics for chain mining.")

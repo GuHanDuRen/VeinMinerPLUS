@@ -210,7 +210,7 @@ public final class CompatibilityRegression {
             snapshot.toBytes(buffer);
             NetworkHandler.ConfigSnapshotMessage decoded = new NetworkHandler.ConfigSnapshotMessage();
             decoded.fromBytes(buffer);
-            require(decoded.maxNormalBlocks == 123 && decoded.mode == ChainMode.BLAST_ORES.id()
+            require(decoded.maxNormalBlocks == 123 && decoded.mode == ChainMode.BLAST_ORES.id() && !decoded.clearFluids
                     && whitelist.equals(decoded.blockWhitelist) && blacklist.equals(decoded.blockBlacklist),
                     "Maximum server snapshot was truncated or mixed up");
             require(!buffer.isReadable(), "Snapshot left unread fields");
@@ -232,12 +232,12 @@ public final class CompatibilityRegression {
         buffer = Unpooled.buffer();
         try {
             NetworkHandler.ConfigUpdateMessage update = new NetworkHandler.ConfigUpdateMessage(
-                    64, 8, 128, 16, 12, 2, 15, true, false, false, 0,
+                    64, 8, 128, 16, 12, 2, 15, true, false, false, true, 0,
                     repeat('a', NetworkHandler.MAX_WHITELIST_TEXT_LENGTH), "minecraft:stone");
             update.toBytes(buffer);
             NetworkHandler.ConfigUpdateMessage decoded = new NetworkHandler.ConfigUpdateMessage();
             decoded.fromBytes(buffer);
-            require(update.blockWhitelist.equals(decoded.blockWhitelist)
+            require(update.clearFluids == decoded.clearFluids && update.blockWhitelist.equals(decoded.blockWhitelist)
                     && update.blockBlacklist.equals(decoded.blockBlacklist), "Config update mixed up rule lists");
             buffer.clear();
             update.blockBlacklist = repeat('b', NetworkHandler.MAX_WHITELIST_TEXT_LENGTH + 1);

@@ -42,10 +42,12 @@ public final class VeinMinerConfigScreen extends Screen {
     private boolean manhattan;
     private boolean autoReduceRadius;
     private boolean consumeHunger;
+    private boolean clearFluids;
     private ChainMode mode;
     private Button manhattanButton;
     private Button autoReduceRadiusButton;
     private Button consumeHungerButton;
+    private Button clearFluidsButton;
     private Button modeButton;
     private Button doneButton;
     private double scrollOffset;
@@ -68,6 +70,7 @@ public final class VeinMinerConfigScreen extends Screen {
         this.manhattan = initial.blastManhattan();
         this.autoReduceRadius = initial.blastAutoReduceRadius();
         this.consumeHunger = initial.consumeHunger();
+        this.clearFluids = initial.clearFluids();
         this.mode = ChainMode.fromOrdinal(initial.mode());
     }
 
@@ -102,7 +105,7 @@ public final class VeinMinerConfigScreen extends Screen {
         int sectionGap = 8;
 
         int normalRows = compactGrid ? 1 : 2;
-        int blastRows = compactGrid ? 3 : 5;
+        int blastRows = compactGrid ? 3 : 6;
         int normalHeight = headerHeight + rowHeight * normalRows + sectionPadding;
         int blastHeight = headerHeight + rowHeight * blastRows + sectionPadding;
         int performanceHeight = headerHeight + rowHeight * (compactGrid ? 1 : 2) + sectionPadding;
@@ -153,6 +156,14 @@ public final class VeinMinerConfigScreen extends Screen {
         int blastRowThree = compactGrid ? blastRowTwo + rowHeight : blastRowOne + rowHeight * 4;
         addField("screen.veinminerplus.config.blast_scan_speed", initial.blastChunkScansPerTick(), 1,
                 Config.MAX_BLAST_CHUNK_SCANS_PER_TICK, contentX, blastRowThree, cellWidth);
+        int blastRowFour = compactGrid ? blastRowThree : blastRowOne + rowHeight * 5;
+        clearFluidsButton = addContentButton(Button.builder(
+                toggleText("screen.veinminerplus.config.clear_fluids", clearFluids), button -> {
+                    clearFluids = !clearFluids;
+                    button.setMessage(toggleText("screen.veinminerplus.config.clear_fluids", clearFluids));
+                }).bounds(compactGrid ? secondX : contentX, blastRowFour, cellWidth, 20).build(), blastRowFour);
+        helpAreas.add(new HelpArea(compactGrid ? secondX : contentX, blastRowFour, cellWidth, 20,
+                "screen.veinminerplus.config.clear_fluids.description"));
 
         int performanceRow = performanceY + headerHeight;
         addField("screen.veinminerplus.config.low_tps", initial.blastLowTpsThreshold(), 5, 20,
@@ -278,12 +289,14 @@ public final class VeinMinerConfigScreen extends Screen {
         manhattan = Config.DEFAULT_BLAST_MANHATTAN;
         autoReduceRadius = Config.DEFAULT_BLAST_AUTO_REDUCE_RADIUS;
         consumeHunger = Config.DEFAULT_CONSUME_HUNGER;
+        clearFluids = Config.DEFAULT_CLEAR_FLUIDS;
         mode = ChainMode.fromOrdinal(Config.DEFAULT_MODE_ORDINAL);
         whitelistEditor.setLines(Config.DEFAULT_BLOCK_WHITELIST);
         blacklistEditor.setLines(Config.DEFAULT_BLOCK_BLACKLIST);
         manhattanButton.setMessage(toggleText("screen.veinminerplus.config.manhattan", manhattan));
         autoReduceRadiusButton.setMessage(toggleText("screen.veinminerplus.config.auto_radius", autoReduceRadius));
         consumeHungerButton.setMessage(toggleText("screen.veinminerplus.config.consume_hunger", consumeHunger));
+        clearFluidsButton.setMessage(toggleText("screen.veinminerplus.config.clear_fluids", clearFluids));
         modeButton.setMessage(modeText());
     }
 
@@ -339,7 +352,7 @@ public final class VeinMinerConfigScreen extends Screen {
         }
         NetworkHandler.sendConfigUpdate(new NetworkHandler.ConfigUpdatePayload(normalBlocks, normalPerTick,
                 blastBlocks, blastPerTick, distance, scanPerTick, lowTps, manhattan, autoReduceRadius,
-                consumeHunger, mode.id(), whitelist, blacklist));
+                consumeHunger, clearFluids, mode.id(), whitelist, blacklist));
         VeinMinerPlusClient.setClientMode(mode);
         onClose();
     }
