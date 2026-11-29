@@ -379,7 +379,8 @@ public final class VeinMinerPlusClient {
      */
     static void openRegionControlScreen() {
         Minecraft minecraft = Minecraft.getMinecraft();
-        if (minecraft.player == null || minecraft.world == null || minecraft.currentScreen != null) {
+        if (minecraft.player == null || minecraft.world == null || minecraft.currentScreen != null
+                || clientMode != ChainMode.REGION) {
             return;
         }
         releaseKeyState();

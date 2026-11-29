@@ -573,6 +573,11 @@ public final class ChainEvents {
             return;
         }
 
+        ChainJob previous = ACTIVE_JOBS.get(player.getUUID());
+        if (previous != null) {
+            previous.finish();
+        }
+
         DropBuffer drops = new DropBuffer(AE_STORAGE_BYPASS.contains(player.getUUID()));
         PENDING_DROPS.put(player.getUUID(), drops);
         HungerSnapshot hungerBefore = Config.CONSUME_HUNGER.getAsBoolean() || player.isCreative()
@@ -1075,6 +1080,10 @@ public final class ChainEvents {
             }
         }
 
+        private boolean isEmpty() {
+            return items.isEmpty() && experience <= 0;
+        }
+
         private void addExperience(int amount) {
             experience += amount;
         }
@@ -1225,6 +1234,8 @@ public final class ChainEvents {
     }
 
     private static final class ChainJob {
+        private static final int DROP_FLUSH_INTERVAL_TICKS = 40;
+        private int ticksSinceDropFlush;
         private final ServerLevel level;
         private final ServerPlayer player;
         private final BlockPos origin;
@@ -1346,18 +1357,17 @@ public final class ChainEvents {
                 finish();
                 return;
             }
+            if (!player.isAlive() || player.isRemoved() || player.isSpectator()
+                    || player.serverLevel() != level) {
+                finish();
+                return;
+            }
             // Region jobs never depend on a manually broken origin block.
             if (!region && level.getBlockState(origin).is(targetBlock)) {
                 maintainHungerProtection();
                 finish();
                 return;
             }
-            if (!player.isAlive() || player.isRemoved() || player.isSpectator()
-                    || player.serverLevel() != level) {
-                finish();
-                return;
-            }
-
             maintainHungerProtection();
 
             if (mode.isBlast()) {
@@ -1372,6 +1382,24 @@ public final class ChainEvents {
                 tickSparseBlast();
             } else {
                 tickGraph();
+            }
+            if (ACTIVE_JOBS.get(player.getUUID()) == this) {
+                flushDropsPeriodically();
+            }
+        }
+
+        private void flushDropsPeriodically() {
+            if (++ticksSinceDropFlush >= DROP_FLUSH_INTERVAL_TICKS) {
+                flushDrops();
+            }
+        }
+
+        private void flushDrops() {
+            // Release ownership before spawning so emitted drops cannot be captured again.
+            PENDING_DROPS.remove(player.getUUID(), drops);
+            ticksSinceDropFlush = 0;
+            if (!drops.isEmpty()) {
+                drops.flush(player.serverLevel(), player);
             }
         }
 
@@ -1486,6 +1514,7 @@ public final class ChainEvents {
         private void pause(BlockPos pos) {
             paused = true;
             pausedPos = pos;
+            flushDrops();
             NetworkHandler.sendRegionStatus(player, RegionPhase.PAUSED, regionMin, regionMax, pos);
             player.displayClientMessage(Component.translatable(
                     "message.veinminerplus.region_paused", pos.getX(), pos.getY(), pos.getZ()), true);
@@ -1498,6 +1527,7 @@ public final class ChainEvents {
             }
             paused = true;
             pausedPos = null;
+            flushDrops();
             NetworkHandler.sendRegionStatus(player, RegionPhase.PAUSED, regionMin, regionMax, null);
         }
 
@@ -1897,7 +1927,7 @@ public final class ChainEvents {
                 showProgress(player, brokenCount, drops.itemCount);
             }
 
-            drops.flush(player.serverLevel(), player);
+            flushDrops();
             ACTIVE_JOBS.remove(player.getUUID(), this);
             if (region) {
                 NetworkHandler.sendRegionStatus(player, RegionPhase.NONE, regionMin, regionMax, null);

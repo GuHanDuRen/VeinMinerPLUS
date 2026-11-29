@@ -535,6 +535,11 @@ public final class ChainEvents {
         BlockPos max = box.max();
         PENDING_REGIONS.remove(player.getUniqueID());
 
+        ChainJob previous = ACTIVE_JOBS.get(player.getUniqueID());
+        if (previous != null) {
+            previous.finish();
+        }
+
         DropBuffer drops = new DropBuffer(AE_STORAGE_BYPASS.contains(player.getUniqueID()));
         PENDING_DROPS.put(player.getUniqueID(), drops);
         PENDING_ORIGINS.put(player.getUniqueID(), min);
@@ -1049,6 +1054,10 @@ public final class ChainEvents {
             experience += amount;
         }
 
+        boolean isEmpty() {
+            return items.isEmpty() && experience <= 0;
+        }
+
         void flush(WorldServer world, EntityPlayerMP player) {
             if (!world.getGameRules().getBoolean("doTileDrops")) {
                 items.clear();
@@ -1186,6 +1195,8 @@ public final class ChainEvents {
     }
 
     private static final class ChainJob {
+        private static final int DROP_FLUSH_INTERVAL_TICKS = 40;
+        private int ticksSinceDropFlush;
         private final WorldServer world;
         private final EntityPlayerMP player;
         private final BlockPos origin;
@@ -1319,15 +1330,18 @@ public final class ChainEvents {
                 finish();
                 return;
             }
+            if (!canContinue() || targetReached() || player.isDead || player.isSpectator()
+                    || player.world != world) {
+                finish();
+                return;
+            }
             // Region jobs never depend on a manually broken origin block.
             if (!region && world.getBlockState(origin).getBlock() == targetBlock) {
                 finish();
                 return;
             }
-            if (!canContinue() || targetReached() || player.isDead || player.isSpectator()
-                    || player.world != world) {
-                finish();
-                return;
+            if (++ticksSinceDropFlush >= DROP_FLUSH_INTERVAL_TICKS) {
+                flushDrops();
             }
             sendProgressIfReady();
             if (mode.isBlast()) {
@@ -1347,6 +1361,15 @@ public final class ChainEvents {
 
         private boolean isToolSlotUnchanged() {
             return dropTarget > 0L || region || player.inventory.currentItem == toolSlot;
+        }
+
+        private void flushDrops() {
+            ticksSinceDropFlush = 0;
+            PENDING_DROPS.remove(player.getUniqueID(), drops);
+            PENDING_ORIGINS.remove(player.getUniqueID(), origin);
+            if (!drops.isEmpty()) {
+                drops.flush(player.getServerWorld(), player);
+            }
         }
 
         private boolean canContinue() {
@@ -1462,6 +1485,7 @@ public final class ChainEvents {
         private void pause(BlockPos pos) {
             paused = true;
             pausedPos = pos;
+            flushDrops();
             NetworkHandler.sendRegionStatus(player, RegionPhase.PAUSED, regionMin, regionMax, pos);
             player.sendStatusMessage(new TextComponentTranslation(
                     "message.veinminerplus.region_paused", String.valueOf(pos.getX()),
@@ -1475,6 +1499,7 @@ public final class ChainEvents {
             }
             paused = true;
             pausedPos = null;
+            flushDrops();
             NetworkHandler.sendRegionStatus(player, RegionPhase.PAUSED, regionMin, regionMax, null);
         }
 

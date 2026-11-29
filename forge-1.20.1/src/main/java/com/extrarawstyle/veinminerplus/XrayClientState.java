@@ -237,7 +237,11 @@ final class XrayClientState {
     }
 
     static void render(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL
+        // AFTER_LEVEL receives a PoseStack that already contains the projection
+        // matrix in Forge 1.20.1, so world coordinates would be projected twice
+        // and land off-screen. AFTER_PARTICLES hands out the camera-rotated world
+        // stack, the same one vanilla uses for block outlines.
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES
                 || !VeinMinerPlusClient.isXrayMode() || SELECTED_BLOCK_COLORS.isEmpty()) {
             return;
         }
@@ -248,7 +252,6 @@ final class XrayClientState {
         }
 
         Vec3 cameraPosition = event.getCamera().getPosition();
-        // AFTER_LEVEL runs after vanilla has popped the world model-view matrix.
         PoseStack pose = event.getPoseStack();
         MultiBufferSource.BufferSource buffers = minecraft.renderBuffers().bufferSource();
         int rendered = 0;

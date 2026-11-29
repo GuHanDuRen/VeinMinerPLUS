@@ -12,7 +12,7 @@ public final class Config {
     public static final int DEFAULT_MAX_NORMAL_BLOCKS_PER_TICK = 32;
     public static final int DEFAULT_MAX_BLAST_BLOCKS = 32767;
     public static final int DEFAULT_MAX_BLAST_BLOCKS_PER_TICK = 64;
-    public static final int DEFAULT_BLAST_SEARCH_DISTANCE = 48;
+    public static final int DEFAULT_BLAST_SEARCH_DISTANCE = 64;
     public static final int DEFAULT_BLAST_CHUNK_SCANS_PER_TICK = 8;
     public static final int MAX_BLAST_CHUNK_SCANS_PER_TICK = 1024;
     public static final int DEFAULT_BLAST_LOW_TPS_THRESHOLD = 15;
@@ -20,6 +20,7 @@ public final class Config {
     public static final boolean DEFAULT_BLAST_AUTO_REDUCE_RADIUS = true;
     public static final boolean DEFAULT_CONSUME_HUNGER = false;
     public static final boolean DEFAULT_CLEAR_FLUIDS = true;
+    public static final boolean DEFAULT_AE_TERMINAL_INSERT = true;
     public static final boolean DEFAULT_DEBUG_LOGGING = false;
     public static final int DEFAULT_MODE_ORDINAL = 0;
     public static final List<String> DEFAULT_BLOCK_WHITELIST = List.of("*ore");
@@ -76,6 +77,10 @@ public final class Config {
     public static final ForgeConfigSpec.BooleanValue CLEAR_FLUIDS = BUILDER
             .comment("Whether region blasting clears water and lava blocks. Enabled by default.")
             .define("clearFluids", DEFAULT_CLEAR_FLUIDS);
+
+    public static final ForgeConfigSpec.BooleanValue AE_TERMINAL_INSERT = BUILDER
+            .comment("Whether chain and blast drops are inserted into the player's AE terminal. Requires AE2WTLib.")
+            .define("aeTerminalInsert", DEFAULT_AE_TERMINAL_INSERT);
 
     public static final ForgeConfigSpec.BooleanValue DEBUG_LOGGING = BUILDER
             .comment("Enable temporary server-side diagnostics for chain mining.")

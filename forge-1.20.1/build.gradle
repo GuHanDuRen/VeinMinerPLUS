@@ -26,6 +26,10 @@ repositories {
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 sourceSets {
+    compatibilityTest {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath = output + sourceSets.main.output + sourceSets.main.runtimeClasspath
+    }
     startup {
         compileClasspath += sourceSets.main.compileClasspath
     }
@@ -147,6 +151,17 @@ def packagedStartupCheck = tasks.register('packagedStartupCheck', JavaExec) {
 
 tasks.named('check').configure {
     dependsOn startupAnimationCheck, packagedStartupCheck
+}
+
+def compatibilityCheck = tasks.register('compatibilityCheck', JavaExec) {
+    classpath = sourceSets.compatibilityTest.runtimeClasspath
+    mainClass = 'com.extrarawstyle.veinminerplus.DropDeliveryCheck'
+    workingDir layout.buildDirectory
+    jvmArgs '-Djava.awt.headless=true'
+}
+
+tasks.named('check').configure {
+    dependsOn compatibilityCheck
 }
 
 tasks.withType(JavaCompile).configureEach {

@@ -43,11 +43,13 @@ public final class VeinMinerConfigScreen extends Screen {
     private boolean autoReduceRadius;
     private boolean consumeHunger;
     private boolean clearFluids;
+    private boolean aeTerminalInsert;
     private ChainMode mode;
     private Button manhattanButton;
     private Button autoReduceRadiusButton;
     private Button consumeHungerButton;
     private Button clearFluidsButton;
+    private Button aeTerminalInsertButton;
     private Button modeButton;
     private Button doneButton;
     private double scrollOffset;
@@ -71,6 +73,7 @@ public final class VeinMinerConfigScreen extends Screen {
         this.autoReduceRadius = initial.blastAutoReduceRadius();
         this.consumeHunger = initial.consumeHunger();
         this.clearFluids = initial.clearFluids();
+        this.aeTerminalInsert = initial.aeTerminalInsert();
         this.mode = ChainMode.fromOrdinal(initial.mode());
     }
 
@@ -109,7 +112,7 @@ public final class VeinMinerConfigScreen extends Screen {
         int normalHeight = headerHeight + rowHeight * normalRows + sectionPadding;
         int blastHeight = headerHeight + rowHeight * blastRows + sectionPadding;
         int performanceHeight = headerHeight + rowHeight * (compactGrid ? 1 : 2) + sectionPadding;
-        int playerHeight = headerHeight + rowHeight * (compactGrid ? 2 : 3) + sectionPadding
+        int playerHeight = headerHeight + rowHeight * (compactGrid ? 3 : 4) + sectionPadding
                 + (WHITELIST_VISIBLE_ROWS - 1) * WHITELIST_ROW_HEIGHT
                 + WHITELIST_VISIBLE_ROWS * WHITELIST_ROW_HEIGHT + sectionGap;
 
@@ -195,7 +198,16 @@ public final class VeinMinerConfigScreen extends Screen {
                 compactGrid ? behaviorRow : behaviorRow + rowHeight, cellWidth, 20,
                 "screen.veinminerplus.config.mode.description"));
 
-        int whitelistBaseY = behaviorRow + (compactGrid ? rowHeight : rowHeight * 2);
+        int aeRow = behaviorRow + (compactGrid ? rowHeight : rowHeight * 2);
+        aeTerminalInsertButton = addContentButton(Button.builder(
+                toggleText("screen.veinminerplus.config.ae_terminal", aeTerminalInsert), button -> {
+                    aeTerminalInsert = !aeTerminalInsert;
+                    button.setMessage(toggleText("screen.veinminerplus.config.ae_terminal", aeTerminalInsert));
+                }).bounds(contentX, aeRow, cellWidth, 20).build(), aeRow);
+        helpAreas.add(new HelpArea(contentX, aeRow, cellWidth, 20,
+                "screen.veinminerplus.config.ae_terminal.description"));
+
+        int whitelistBaseY = behaviorRow + (compactGrid ? rowHeight * 2 : rowHeight * 3);
         whitelistEditor.initialize(contentX, whitelistBaseY, contentWidth, initial.blockWhitelist());
         blacklistEditor.initialize(contentX,
                 whitelistBaseY + WHITELIST_VISIBLE_ROWS * WHITELIST_ROW_HEIGHT + sectionGap,
@@ -290,6 +302,7 @@ public final class VeinMinerConfigScreen extends Screen {
         autoReduceRadius = Config.DEFAULT_BLAST_AUTO_REDUCE_RADIUS;
         consumeHunger = Config.DEFAULT_CONSUME_HUNGER;
         clearFluids = Config.DEFAULT_CLEAR_FLUIDS;
+        aeTerminalInsert = Config.DEFAULT_AE_TERMINAL_INSERT;
         mode = ChainMode.fromOrdinal(Config.DEFAULT_MODE_ORDINAL);
         whitelistEditor.setLines(Config.DEFAULT_BLOCK_WHITELIST);
         blacklistEditor.setLines(Config.DEFAULT_BLOCK_BLACKLIST);
@@ -297,6 +310,8 @@ public final class VeinMinerConfigScreen extends Screen {
         autoReduceRadiusButton.setMessage(toggleText("screen.veinminerplus.config.auto_radius", autoReduceRadius));
         consumeHungerButton.setMessage(toggleText("screen.veinminerplus.config.consume_hunger", consumeHunger));
         clearFluidsButton.setMessage(toggleText("screen.veinminerplus.config.clear_fluids", clearFluids));
+        aeTerminalInsertButton.setMessage(
+                toggleText("screen.veinminerplus.config.ae_terminal", aeTerminalInsert));
         modeButton.setMessage(modeText());
     }
 
@@ -352,7 +367,7 @@ public final class VeinMinerConfigScreen extends Screen {
         }
         NetworkHandler.sendConfigUpdate(new NetworkHandler.ConfigUpdatePayload(normalBlocks, normalPerTick,
                 blastBlocks, blastPerTick, distance, scanPerTick, lowTps, manhattan, autoReduceRadius,
-                consumeHunger, clearFluids, mode.id(), whitelist, blacklist));
+                consumeHunger, clearFluids, aeTerminalInsert, mode.id(), whitelist, blacklist));
         VeinMinerPlusClient.setClientMode(mode);
         onClose();
     }

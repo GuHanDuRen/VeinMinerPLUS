@@ -14,7 +14,9 @@ import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -35,7 +37,6 @@ import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.effect.MobEffectInstance;
-import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
@@ -49,9 +50,12 @@ import net.minecraftforge.common.ForgeHooks;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.TagsUpdatedEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
+import net.minecraftforge.event.entity.player.EntityItemPickupEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
@@ -122,6 +126,9 @@ public final class ChainEvents {
     private static final Map<UUID, DropBuffer> PENDING_DROPS = new HashMap<>();
     private static final Map<UUID, BlockPos> PENDING_DROP_ORIGINS = new HashMap<>();
     private static final ThreadLocal<DropBuffer> CAPTURING_DROPS = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> RELEASING_DROPS = new ThreadLocal<>();
+    // Weak keys also release traces for spawns canceled by a later event listener.
+    private static final Map<ItemEntity, ItemStack> DEBUG_ITEM_SPAWNS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<UUID, BreakFace> LAST_BREAK_FACES = new HashMap<>();
     private static final Map<UUID, HungerStart> HUNGER_STARTS = new HashMap<>();
     private static final Map<UUID, HungerProtection> HUNGER_PROTECTIONS = new HashMap<>();
@@ -352,6 +359,7 @@ public final class ChainEvents {
     public void onEntityJoinLevel(EntityJoinLevelEvent event) {
         if (!(event.getLevel() instanceof ServerLevel)
                 || event.loadedFromDisk()
+                || Boolean.TRUE.equals(RELEASING_DROPS.get())
                 || !(event.getEntity() instanceof ItemEntity || event.getEntity() instanceof ExperienceOrb)) {
             return;
         }
@@ -362,12 +370,22 @@ public final class ChainEvents {
             return;
         }
 
+        DropBuffer nearest = null;
+        double nearestDistance = Double.POSITIVE_INFINITY;
         for (Map.Entry<UUID, DropBuffer> entry : PENDING_DROPS.entrySet()) {
             BlockPos origin = PENDING_DROP_ORIGINS.get(entry.getKey());
-            if (origin != null && event.getEntity().blockPosition().distSqr(origin) <= 9.0D) {
-                captureEntity(event, entry.getValue());
-                return;
+            ChainJob job = ACTIVE_JOBS.get(entry.getKey());
+            if (job == null || job.level != event.getLevel() || origin == null) {
+                continue;
             }
+            double distance = event.getEntity().blockPosition().distSqr(origin);
+            if (distance <= 9.0D && distance < nearestDistance) {
+                nearest = entry.getValue();
+                nearestDistance = distance;
+            }
+        }
+        if (nearest != null) {
+            captureEntity(event, nearest);
         }
     }
 
@@ -379,6 +397,67 @@ public final class ChainEvents {
             drops.addExperience(orb.getValue());
             event.setCanceled(true);
         }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void onItemJoinTrace(EntityJoinLevelEvent event) {
+        if (!Config.DEBUG_LOGGING.get() || !(event.getLevel() instanceof ServerLevel level)
+                || event.loadedFromDisk() || !(event.getEntity() instanceof ItemEntity item)) {
+            return;
+        }
+        if (!event.isCanceled() && !item.isRemoved()) {
+            DEBUG_ITEM_SPAWNS.put(item, item.getItem().copy());
+        }
+        debug("item join entity={} item={} count={} canceled={} removed={} releasing={} capturing={} age={} lifespan={} level={} pos={}",
+                item.getUUID(), BuiltInRegistries.ITEM.getKey(item.getItem().getItem()), item.getItem().getCount(),
+                event.isCanceled(), item.isRemoved(), Boolean.TRUE.equals(RELEASING_DROPS.get()),
+                CAPTURING_DROPS.get() != null, item.getAge(), item.lifespan, level.dimension(), item.position());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onItemLeaveTrace(EntityLeaveLevelEvent event) {
+        if (!(event.getLevel() instanceof ServerLevel level) || !(event.getEntity() instanceof ItemEntity item)) {
+            return;
+        }
+        ItemStack original = DEBUG_ITEM_SPAWNS.remove(item);
+        if (!Config.DEBUG_LOGGING.get()) {
+            return;
+        }
+        debug("item leave entity={} original={} originalCount={} item={} count={} ticks={} age={} lifespan={} reason={} level={} pos={} callers={}",
+                item.getUUID(), original == null ? "<untracked>" : BuiltInRegistries.ITEM.getKey(original.getItem()),
+                original == null ? -1 : original.getCount(), BuiltInRegistries.ITEM.getKey(item.getItem().getItem()),
+                item.getItem().getCount(), item.tickCount, item.getAge(), item.lifespan, item.getRemovalReason(),
+                level.dimension(), item.position(), dropTraceCallers());
+    }
+
+    @SubscribeEvent
+    public void onDropTraceStarted(ServerStartedEvent event) {
+        debug("[drop-trace] lifecycle-v2 enabled: tracing item spawn, stack changes, pickup and removal");
+    }
+
+    public static void traceItemStackChange(ItemEntity item, ItemStack replacement) {
+        if (!item.isAddedToWorld() || !(item.level() instanceof ServerLevel level) || !Config.DEBUG_LOGGING.get()) {
+            return;
+        }
+        ItemStack original = DEBUG_ITEM_SPAWNS.get(item);
+        debug("item stack-change entity={} original={} originalCount={} previous={} previousCount={} next={} nextCount={} ticks={} level={} pos={} callers={}",
+                item.getUUID(), original == null ? "<untracked>" : BuiltInRegistries.ITEM.getKey(original.getItem()),
+                original == null ? -1 : original.getCount(), BuiltInRegistries.ITEM.getKey(item.getItem().getItem()),
+                item.getItem().getCount(), BuiltInRegistries.ITEM.getKey(replacement.getItem()), replacement.getCount(),
+                item.tickCount, level.dimension(), item.position(), dropTraceCallers());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void onItemPickupTrace(EntityItemPickupEvent event) {
+        if (!Config.DEBUG_LOGGING.get() || !(event.getItem().level() instanceof ServerLevel level)) {
+            return;
+        }
+        ItemEntity item = event.getItem();
+        debug("item pickup entity={} player={} item={} count={} canceled={} result={} removed={} level={} pos={} callers={}",
+                item.getUUID(), event.getEntity().getGameProfile().getName(),
+                BuiltInRegistries.ITEM.getKey(item.getItem().getItem()), item.getItem().getCount(),
+                event.isCanceled(), event.getResult(), item.isRemoved(), level.dimension(), item.position(),
+                dropTraceCallers());
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -576,6 +655,13 @@ public final class ChainEvents {
             return;
         }
 
+        // A running job still owns a DropBuffer with captured drops; replacing it
+        // here without finishing would strand those stacks in memory forever.
+        ChainJob previousJob = ACTIVE_JOBS.get(player.getUUID());
+        if (previousJob != null) {
+            previousJob.finish();
+        }
+
         DropBuffer drops = new DropBuffer(AE_STORAGE_BYPASS.contains(player.getUUID()));
         PENDING_DROPS.put(player.getUUID(), drops);
         HungerSnapshot hungerBefore = Config.CONSUME_HUNGER.get() || player.isCreative()
@@ -667,7 +753,7 @@ public final class ChainEvents {
         if (container && mode != ChainMode.USE_BLOCK) {
             return "container";
         }
-        if (!player.isCreative() && !ForgeHooks.isCorrectToolForDrops(state, player)) {
+        if (!player.isCreative() && !state.canHarvestBlock(level, pos, player)) {
             return "harvestCheck=false";
         }
         return null;
@@ -1024,6 +1110,16 @@ public final class ChainEvents {
         }
     }
 
+    private static String dropTraceCallers() {
+        return StackWalker.getInstance().walk(frames -> frames
+                .filter(frame -> !frame.getClassName().equals(ChainEvents.class.getName())
+                        && !frame.getClassName().startsWith("net.minecraftforge.eventbus.")
+                        && !frame.getClassName().startsWith("org.objectweb.asm."))
+                .limit(16)
+                .map(StackWalker.StackFrame::toString)
+                .collect(Collectors.joining(" <- ")));
+    }
+
     private static String blockId(Block block) {
         ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
         return id == null ? "<unregistered>" : id.toString();
@@ -1077,22 +1173,41 @@ public final class ChainEvents {
             }
         }
 
+        private boolean isEmpty() {
+            return items.isEmpty() && experience <= 0;
+        }
+
         private void addExperience(int amount) {
             experience += amount;
         }
 
         private void flush(ServerLevel level, ServerPlayer player) {
-            if (!level.getGameRules().getBoolean(GameRules.RULE_DOBLOCKDROPS)) {
-                clear();
-                return;
+            Boolean previous = RELEASING_DROPS.get();
+            RELEASING_DROPS.set(true);
+            try {
+                flushToWorld(level, player);
+            } finally {
+                if (previous == null) {
+                    RELEASING_DROPS.remove();
+                } else {
+                    RELEASING_DROPS.set(previous);
+                }
             }
+        }
 
+        private void flushToWorld(ServerLevel level, ServerPlayer player) {
+            // Captured entities must not be discarded by the destination world's drop rule.
             double x = player.getX();
             double y = player.getY();
             double z = player.getZ();
+            // The AE toggle is a hard off switch: with it cleared no drop may be
+            // routed into a terminal, whatever the bypass key state says.
+            boolean insertIntoAe = !bypassAeStorage && Config.AE_TERMINAL_INSERT.get();
             boolean markBypass = bypassAeStorage && Ae2DropStorage.hasMagnet(player);
+            int rejectedStacks = 0;
+            long unconfirmedItems = 0;
             for (ItemStack stack : items) {
-                if (!bypassAeStorage) {
+                if (insertIntoAe) {
                     Ae2DropStorage.insert(player, stack);
                 }
                 if (stack.isEmpty()) {
@@ -1106,7 +1221,23 @@ public final class ChainEvents {
                 if (markBypass) {
                     item.getPersistentData().putBoolean("PreventRemoteMovement", true);
                 }
-                level.addFreshEntity(item);
+                int offered = stack.getCount();
+                boolean added = level.addFreshEntity(item);
+                if (Config.DEBUG_LOGGING.get()) {
+                    debug("item release entity={} player={} offered={} remaining={} added={} removed={} level={} pos={}",
+                            item.getUUID(), player.getGameProfile().getName(), offered, item.getItem().getCount(),
+                            added, item.isRemoved(), level.dimension(), item.position());
+                }
+                if (!added && !item.getItem().isEmpty()) {
+                    rejectedStacks++;
+                    unconfirmedItems += item.getItem().getCount();
+                }
+            }
+            if (rejectedStacks > 0) {
+                // Cancellation may also mean another mod stored a copy without changing the entity.
+                VeinMinerPlus.LOGGER.warn("[drop-delivery] Unconfirmed transfer: player={} stacks={} remaining={} level={} pos={}. "
+                                + "Entity creation was refused; not resending automatically because another handler may have stored a copy.",
+                        player.getGameProfile().getName(), rejectedStacks, unconfirmedItems, level.dimension(), player.position());
             }
             if (experience > 0) {
                 ExperienceOrb.award(level, player.position(), experience);
@@ -1227,6 +1358,11 @@ public final class ChainEvents {
     }
 
     private static final class ChainJob {
+        // Region blasts and large chains run for many seconds. Holding every drop
+        // until finish() made the blocks look like they produced nothing, and a
+        // crash mid-job lost the whole buffer, so release it in chunks.
+        private static final int DROP_FLUSH_INTERVAL_TICKS = 40;
+        private int ticksSinceDropFlush;
         private final ServerLevel level;
         private final ServerPlayer player;
         private final BlockPos origin;
@@ -1350,18 +1486,17 @@ public final class ChainEvents {
                 finish();
                 return;
             }
+            if (!isKeyActive() || targetReached() || player.isRemoved() || !player.isAlive() || player.isSpectator()
+                    || player.serverLevel() != level) {
+                finish();
+                return;
+            }
             // Region jobs never depend on a manually broken origin block.
             if (!region && level.getBlockState(origin).is(targetBlock)) {
                 maintainHungerProtection();
                 finish();
                 return;
             }
-            if (!isKeyActive() || targetReached() || player.isRemoved() || !player.isAlive() || player.isSpectator()
-                    || player.serverLevel() != level) {
-                finish();
-                return;
-            }
-
             maintainHungerProtection();
 
             if (mode.isBlast()) {
@@ -1377,10 +1512,36 @@ public final class ChainEvents {
             } else {
                 tickGraph();
             }
+            if (ACTIVE_JOBS.get(player.getUUID()) == this) {
+                flushDropsPeriodically();
+            }
         }
 
         private boolean isToolSlotUnchanged() {
             return dropTarget > 0 || region || player.getInventory().selected == toolSlot;
+        }
+
+        /**
+         * Hands buffered drops back to the world while the job is still running.
+         * The buffer exists to avoid one entity per broken block, but a long run
+         * must not look like it produced nothing. The release guard prevents
+         * another player's pending root from capturing the emitted entities.
+         */
+        private void flushDropsPeriodically() {
+            if (++ticksSinceDropFlush < DROP_FLUSH_INTERVAL_TICKS) {
+                return;
+            }
+            flushDrops();
+        }
+
+        private void flushDrops() {
+            PENDING_DROPS.remove(player.getUUID(), drops);
+            PENDING_DROP_ORIGINS.remove(player.getUUID(), origin);
+            ticksSinceDropFlush = 0;
+            if (drops.isEmpty()) {
+                return;
+            }
+            drops.flush(player.serverLevel(), player);
         }
 
         private boolean isKeyActive() {
@@ -1459,7 +1620,7 @@ public final class ChainEvents {
                     }
                     continue;
                 }
-                if (!player.isCreative() && !ForgeHooks.isCorrectToolForDrops(state, player)) {
+                if (!player.isCreative() && !state.canHarvestBlock(level, candidate, player)) {
                     if (autoSkip) {
                         skipped.add(candidate);
                         continue;
@@ -1494,6 +1655,7 @@ public final class ChainEvents {
         private void pause(BlockPos pos) {
             paused = true;
             pausedPos = pos;
+            flushDrops();
             NetworkHandler.sendRegionStatus(player, RegionPhase.PAUSED, regionMin, regionMax, pos);
             player.displayClientMessage(Component.translatable(
                     "message.veinminerplus.region_paused", pos.getX(), pos.getY(), pos.getZ()), true);
@@ -1506,6 +1668,7 @@ public final class ChainEvents {
             }
             paused = true;
             pausedPos = null;
+            flushDrops();
             NetworkHandler.sendRegionStatus(player, RegionPhase.PAUSED, regionMin, regionMax, null);
         }
 
@@ -1536,7 +1699,7 @@ public final class ChainEvents {
                 }
                 return;
             }
-            if (!player.isCreative() && !ForgeHooks.isCorrectToolForDrops(state, player)) {
+            if (!player.isCreative() && !state.canHarvestBlock(level, candidate, player)) {
                 skip(candidate);
                 return;
             }
@@ -1896,9 +2059,7 @@ public final class ChainEvents {
 
             showProgress(player, brokenCount, drops.itemCount);
 
-            PENDING_DROPS.remove(player.getUUID(), drops);
-            PENDING_DROP_ORIGINS.remove(player.getUUID(), origin);
-            drops.flush(player.serverLevel(), player);
+            flushDrops();
             ACTIVE_JOBS.remove(player.getUUID(), this);
             if (region) {
                 NetworkHandler.sendRegionStatus(player, RegionPhase.NONE, regionMin, regionMax, null);

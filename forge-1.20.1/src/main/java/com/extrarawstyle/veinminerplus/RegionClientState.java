@@ -1,9 +1,7 @@
 package com.extrarawstyle.veinminerplus;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexFormat;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
@@ -11,6 +9,7 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
 
@@ -29,22 +28,10 @@ final class RegionClientState {
     // ignore.
     private static final double[] OUTLINE_INSETS = { 0.0D, 0.02D, 0.04D };
     private static final int RED = 0xFFFF3030;
-    private static final float LINEWIDTH = 3.0F;
-    // Apply the overrides after the native line state is set up for the draw.
-    private static final RenderType REGION_RENDER_TYPE = new RenderType("veinminerplus_region_outline",
-            DefaultVertexFormat.POSITION_COLOR_NORMAL, VertexFormat.Mode.LINES, 256, false, false,
-            () -> {
-                RenderType.lines().setupRenderState();
-                RenderSystem.disableDepthTest();
-                RenderSystem.depthMask(false);
-                RenderSystem.lineWidth(LINEWIDTH);
-            }, () -> {
-                RenderType.lines().clearRenderState();
-                RenderSystem.enableDepthTest();
-                RenderSystem.depthMask(true);
-                RenderSystem.lineWidth(1.0F);
-            }) {
-            };
+    // The vanilla line type carries the full CompositeState (lines shader, line
+    // state, layering, write mask) that a batch flush needs; depth testing is
+    // switched off around the batch so the outline shows through terrain.
+    private static final RenderType REGION_RENDER_TYPE = RenderType.lines();
 
     private static BlockPos firstCorner;
     private static BlockPos activeMin;
@@ -107,7 +94,14 @@ final class RegionClientState {
 
     static void render(RenderLevelStageEvent event) {
         Minecraft minecraft = Minecraft.getInstance();
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL
+        // Stage.AFTER_LEVEL does NOT hand out the camera-rotated world stack in
+        // Forge 1.20.1: GameRenderer dispatches that stage with a PoseStack that
+        // already has the projection matrix baked in, and renderLineBox bakes the
+        // pose into the vertices before BufferUploader applies the projection
+        // again. The doubled projection is what sent the outline to infinity.
+        // AFTER_PARTICLES receives the same world stack vanilla uses for its own
+        // block outline, and runs late enough to sit on top of the level.
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES
                 || minecraft.level == null || minecraft.player == null
                 || VeinMinerPlusClient.clientMode != ChainMode.REGION) {
             return;
@@ -119,21 +113,30 @@ final class RegionClientState {
         Vec3 cameraPosition = event.getCamera().getPosition();
         PoseStack pose = event.getPoseStack();
         MultiBufferSource.BufferSource buffers = minecraft.renderBuffers().bufferSource();
+        RenderSystem.disableDepthTest();
         try {
             if (activeMin != null && activeMax != null) {
                 drawBox(pose, buffers, activeMin, activeMax, cameraPosition);
             }
             if (firstCorner != null) {
                 BlockPos preview = aimedPos(minecraft);
-                drawBox(pose, buffers, firstCorner, preview == null ? firstCorner : preview, cameraPosition);
+                // No aimed block means no second corner yet; drawing the box to
+                // itself only produced a cube glued to the camera.
+                if (preview != null) {
+                    drawBox(pose, buffers, firstCorner, preview, cameraPosition);
+                }
             }
         } finally {
             buffers.endBatch(REGION_RENDER_TYPE);
+            RenderSystem.enableDepthTest();
         }
     }
 
     private static BlockPos aimedPos(Minecraft minecraft) {
-        if (!(minecraft.hitResult instanceof BlockHitResult hit)) {
+        // A miss is still a BlockHitResult in 1.20.1, carrying a mid-air position
+        // along the look ray. Only a real block hit may extend the preview.
+        if (!(minecraft.hitResult instanceof BlockHitResult hit)
+                || hit.getType() != HitResult.Type.BLOCK) {
             return null;
         }
         return hit.getBlockPos().immutable();

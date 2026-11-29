@@ -33,6 +33,9 @@ import net.minecraft.command.CommandHandler;
 import net.minecraft.command.ICommand;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.command.WrongUsageException;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.item.EntityItem;
+import net.minecraft.entity.item.EntityXPOrb;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.entity.player.InventoryPlayer;
@@ -48,6 +51,7 @@ import net.minecraft.util.text.ITextComponent;
 import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
+import net.minecraft.world.WorldProviderSurface;
 import net.minecraft.world.storage.WorldInfo;
 import net.minecraftforge.fml.relauncher.FMLInjectionData;
 import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
@@ -73,6 +77,7 @@ public final class CompatibilityRegression {
         optionalAe();
         config();
         dropCounts();
+        bufferedDropLifecycle();
         blastTargetInput();
         blastTargets();
         regionLifecycle();
@@ -81,7 +86,7 @@ public final class CompatibilityRegression {
         for (String argument : arguments) {
             aeApi(new File(argument));
         }
-        System.out.println("Compatibility regression passed: key state, progress packets/drop counts, "
+        System.out.println("Compatibility regression passed: key state, progress packets/drop counts, timed and paused drops, "
                 + "k/K target input, per-player/per-mode blast targets, persistence, quota stops and wheel-stop packets, "
                 + "distinct rule packets and length limits, "
                 + "config persistence, debug command/permissions/completion, blacklist precedence/cache invalidation, "
@@ -288,6 +293,222 @@ public final class CompatibilityRegression {
         count.setLong(drops, Integer.MAX_VALUE);
         add.invoke(drops, new ItemStack(Blocks.DIRT, 2));
         require(count.getLong(drops) == (long) Integer.MAX_VALUE + 2L, "Item drop total overflowed an integer");
+    }
+
+    private static void bufferedDropLifecycle() throws Exception {
+        Field loaderInstance = net.minecraftforge.fml.common.Loader.class.getDeclaredField("instance");
+        loaderInstance.setAccessible(true);
+        Object previousLoader = loaderInstance.get(null);
+        Object loader = allocate(net.minecraftforge.fml.common.Loader.class);
+        setField(loader, "namedMods", Collections.emptyMap());
+        loaderInstance.set(null, loader);
+        DropTestWorld world = (DropTestWorld) allocate(DropTestWorld.class);
+        world.spawned = new ArrayList<Entity>();
+        world.owner = UUID.randomUUID();
+        Field worldInfo = World.class.getDeclaredField("worldInfo");
+        worldInfo.setAccessible(true);
+        worldInfo.set(world, new WorldInfo(new NBTTagCompound()));
+        Field provider = World.class.getDeclaredField("provider");
+        provider.setAccessible(true);
+        provider.set(world, new WorldProviderSurface());
+        DropTestPlayer player = (DropTestPlayer) allocate(DropTestPlayer.class);
+        player.setUniqueId(world.owner);
+        player.world = world;
+        player.inventory = new InventoryPlayer(player);
+        Field profile = EntityPlayer.class.getDeclaredField("gameProfile");
+        profile.setAccessible(true);
+        profile.set(player, new GameProfile(player.getUniqueID(), "drop-regression"));
+
+        Class<?> jobType = Class.forName(ChainEvents.class.getName() + "$ChainJob");
+        Class<?> dropsType = Class.forName(ChainEvents.class.getName() + "$DropBuffer");
+        Constructor<?> constructor = dropsType.getDeclaredConstructor(boolean.class);
+        constructor.setAccessible(true);
+        Object drops = constructor.newInstance(true);
+        Method add = dropsType.getDeclaredMethod("add", ItemStack.class);
+        Method addExperience = dropsType.getDeclaredMethod("addExperience", int.class);
+        Method tick = jobType.getDeclaredMethod("tick");
+        Method pause = jobType.getDeclaredMethod("pause", BlockPos.class);
+        Method pauseWithoutBlocker = jobType.getDeclaredMethod("pauseWithoutBlocker");
+        for (Method method : new Method[] { add, addExperience, tick, pause, pauseWithoutBlocker }) {
+            method.setAccessible(true);
+        }
+        Field count = dropsType.getDeclaredField("itemCount");
+        count.setAccessible(true);
+        Object job = allocate(jobType);
+        setField(job, "world", world);
+        setField(job, "player", player);
+        setField(job, "origin", BlockPos.ORIGIN);
+        setField(job, "region", Boolean.TRUE);
+        setField(job, "mode", ChainMode.REGION);
+        setField(job, "targetBlock", Blocks.STONE);
+        setField(job, "drops", drops);
+        setField(job, "paused", Boolean.TRUE);
+        setField(job, "frontier", new ArrayDeque<Object>());
+        Map<UUID, Object> jobs = miningMap("ACTIVE_JOBS");
+        Map<UUID, Object> pending = miningMap("PENDING_DROPS");
+        Map<UUID, Object> origins = miningMap("PENDING_ORIGINS");
+        jobs.put(player.getUniqueID(), job);
+        try {
+            add.invoke(drops, new ItemStack(Blocks.STONE, 70));
+            addExperience.invoke(drops, 17);
+            pending.put(player.getUniqueID(), drops);
+            origins.put(player.getUniqueID(), BlockPos.ORIGIN);
+            for (int i = 0; i < 39; i++) {
+                tick.invoke(job);
+            }
+            require(world.spawned.isEmpty(), "Buffered drops flushed before the interval");
+            tick.invoke(job);
+            require(world.itemTotal() == 70 && world.experienceTotal() == 17,
+                    "Timed flush lost captured items or experience");
+            require(count.getLong(drops) == 70L, "Timed flush reset the cumulative drop count");
+            for (int i = 0; i < 40; i++) {
+                tick.invoke(job);
+            }
+            require(world.itemTotal() == 70 && world.experienceTotal() == 17,
+                    "Empty periodic flush duplicated earned drops");
+
+            add.invoke(drops, new ItemStack(Blocks.DIRT, 3));
+            pending.put(player.getUniqueID(), drops);
+            origins.put(player.getUniqueID(), BlockPos.ORIGIN);
+            setField(job, "paused", Boolean.FALSE);
+            pauseWithoutBlocker.invoke(job);
+            require(world.itemTotal() == 73 && !pending.containsKey(player.getUniqueID()),
+                    "Wheel pause retained or recaptured buffered drops");
+
+            add.invoke(drops, new ItemStack(Blocks.DIRT, 4));
+            pending.put(player.getUniqueID(), drops);
+            origins.put(player.getUniqueID(), BlockPos.ORIGIN);
+            pause.invoke(job, new BlockPos(1, 64, 1));
+            require(world.itemTotal() == 77 && count.getLong(drops) == 77L,
+                    "Blocked-region pause lost items or reset the drop count");
+
+            add.invoke(drops, new ItemStack(Blocks.DIRT, 2));
+            setField(job, "ticksSinceDropFlush", Integer.valueOf(39));
+            DropTestWorld nextWorld = (DropTestWorld) allocate(DropTestWorld.class);
+            nextWorld.spawned = new ArrayList<Entity>();
+            nextWorld.owner = player.getUniqueID();
+            worldInfo.set(nextWorld, new WorldInfo(new NBTTagCompound()));
+            provider.set(nextWorld, new WorldProviderSurface());
+            player.world = nextWorld;
+            tick.invoke(job);
+            require(world.itemTotal() == 77 && nextWorld.itemTotal() == 2
+                    && !jobs.containsKey(player.getUniqueID()),
+                    "Dimension change flushed into the old world before finishing");
+
+            ClassNode events = new ClassNode();
+            try (InputStream input = CompatibilityRegression.class.getResourceAsStream("ChainEvents.class")) {
+                new ClassReader(readAll(input)).accept(events, 0);
+            }
+            Set<String> finishCalls = new HashSet<String>(Collections.singleton("finish"));
+            ClassNode jobClass = new ClassNode();
+            try (InputStream input = CompatibilityRegression.class.getResourceAsStream("ChainEvents$ChainJob.class")) {
+                new ClassReader(readAll(input)).accept(jobClass, 0);
+            }
+            for (MethodNode method : jobClass.methods) {
+                if ((method.access & Opcodes.ACC_SYNTHETIC) == 0) {
+                    continue;
+                }
+                for (AbstractInsnNode instruction : method.instructions.toArray()) {
+                    if (instruction instanceof MethodInsnNode
+                            && "finish".equals(((MethodInsnNode) instruction).name)) {
+                        finishCalls.add(method.name);
+                    }
+                }
+            }
+            for (MethodNode method : events.methods) {
+                if (!"startRegionJob".equals(method.name)) {
+                    continue;
+                }
+                boolean finishedPrevious = false;
+                boolean replacedJob = false;
+                for (AbstractInsnNode instruction : method.instructions.toArray()) {
+                    if (!(instruction instanceof MethodInsnNode)) {
+                        continue;
+                    }
+                    MethodInsnNode call = (MethodInsnNode) instruction;
+                    if (call.owner.endsWith("ChainEvents$ChainJob") && finishCalls.contains(call.name)) {
+                        finishedPrevious = true;
+                    }
+                    if ("put".equals(call.name)) {
+                        require(finishedPrevious, "Region start replaced a drop buffer before finishing its owner");
+                        replacedJob = true;
+                    }
+                }
+                require(replacedJob, "Region replacement regression did not inspect the job registration");
+            }
+        } finally {
+            jobs.remove(player.getUniqueID());
+            pending.remove(player.getUniqueID());
+            origins.remove(player.getUniqueID());
+            loaderInstance.set(null, previousLoader);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<UUID, Object> miningMap(String name) throws Exception {
+        Field field = ChainEvents.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return (Map<UUID, Object>) field.get(null);
+    }
+
+    private static final class DropTestPlayer extends EntityPlayerMP {
+        private DropTestPlayer() {
+            super(null, null, null, null);
+        }
+
+        @Override
+        public boolean isSpectator() {
+            return false;
+        }
+
+        @Override
+        public void sendStatusMessage(ITextComponent message, boolean actionBar) {
+        }
+    }
+
+    private static final class DropTestWorld extends WorldServer {
+        private List<Entity> spawned;
+        private UUID owner;
+
+        private DropTestWorld() {
+            super(null, null, null, 0, null);
+        }
+
+        @Override
+        public boolean spawnEntity(Entity entity) {
+            try {
+                require(!miningMap("PENDING_DROPS").containsKey(owner),
+                        "Released drops still had an active root capture buffer");
+            } catch (Exception failure) {
+                throw new AssertionError(failure);
+            }
+            net.minecraftforge.event.entity.EntityJoinWorldEvent event =
+                    new net.minecraftforge.event.entity.EntityJoinWorldEvent(entity, this);
+            new ChainEvents().onEntityJoin(event);
+            require(!event.isCanceled(), "Released drop was recaptured by mining");
+            spawned.add(entity);
+            return true;
+        }
+
+        private int itemTotal() {
+            int total = 0;
+            for (Entity entity : spawned) {
+                if (entity instanceof EntityItem) {
+                    total += ((EntityItem) entity).getItem().getCount();
+                }
+            }
+            return total;
+        }
+
+        private int experienceTotal() {
+            int total = 0;
+            for (Entity entity : spawned) {
+                if (entity instanceof EntityXPOrb) {
+                    total += ((EntityXPOrb) entity).xpValue;
+                }
+            }
+            return total;
+        }
     }
 
     private static void blastTargetInput() {

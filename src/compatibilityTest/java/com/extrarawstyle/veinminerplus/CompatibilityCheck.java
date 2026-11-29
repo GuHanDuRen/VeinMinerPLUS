@@ -5,6 +5,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -15,6 +16,7 @@ import com.electronwill.nightconfig.core.CommentedConfig;
 import com.electronwill.nightconfig.toml.TomlParser;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.authlib.GameProfile;
 
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
@@ -25,6 +27,7 @@ import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -34,33 +37,46 @@ import net.minecraft.nbt.TagParser;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.tags.TagKey;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.ModList;
 import net.neoforged.fml.config.IConfigSpec;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.fml.loading.LoadingModList;
 import net.neoforged.neoforge.common.util.TriState;
+import net.neoforged.neoforge.common.NeoForgeMod;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.TagsUpdatedEvent;
 import net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.fluids.FluidType;
+import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforgespi.language.IModInfo;
 
 public final class CompatibilityCheck {
@@ -74,6 +90,7 @@ public final class CompatibilityCheck {
         checkDebugCommands();
         checkAePickupIsolation();
         checkDropCounts();
+        checkDropDelivery();
         checkBlastTargetParsing();
         checkBlastTargets();
         checkBlastJob();
@@ -82,7 +99,8 @@ public final class CompatibilityCheck {
         checkBlacklistCache();
         System.out.println("Compatibility checks passed: optional AE class loading, key/config packet round trips,"
                 + " packet limits, debug command permissions and persistence, AE pickup isolation,"
-                + " chain drop totals, blast target suffix parsing and persistence, autonomous limits and wheel stop packets,"
+                + " chain drop totals and periodic/pause delivery, blast target suffix parsing and persistence,"
+                + " autonomous limits and wheel stop packets,"
                 + " region packet round trips and pending-selection cleanup,"
                 + " all-mode blacklist priority, wildcard rules, live tag updates"
                 + " and cache invalidation.");
@@ -324,6 +342,210 @@ public final class CompatibilityCheck {
         clear.invoke(drops);
         require(buffered.isEmpty() && itemCount.getLong(drops) == 266,
                 "Flushing drops discarded the chain's final total");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void checkDropDelivery() throws Exception {
+        Class<?> dropType = Class.forName("com.extrarawstyle.veinminerplus.ChainEvents$DropBuffer");
+        Class<?> jobType = Class.forName("com.extrarawstyle.veinminerplus.ChainEvents$ChainJob");
+        var constructor = dropType.getDeclaredConstructor(boolean.class);
+        Method add = dropType.getDeclaredMethod("add", ItemStack.class);
+        Method addExperience = dropType.getDeclaredMethod("addExperience", int.class);
+        Method empty = dropType.getDeclaredMethod("isEmpty");
+        Method tickJob = jobType.getDeclaredMethod("tick");
+        Method flush = jobType.getDeclaredMethod("flushDrops");
+        Method pause = jobType.getDeclaredMethod("pauseWithoutBlocker");
+        Method pauseAtBlock = jobType.getDeclaredMethod("pause", BlockPos.class);
+        Field count = dropType.getDeclaredField("itemCount");
+        Field pendingField = ChainEvents.class.getDeclaredField("PENDING_DROPS");
+        Field jobsField = ChainEvents.class.getDeclaredField("ACTIVE_JOBS");
+        Field modListField = ModList.class.getDeclaredField("INSTANCE");
+        Field fluidHolderField = DeferredHolder.class.getDeclaredField("holder");
+        for (var member : List.of(constructor, add, addExperience, empty, tickJob, flush, pause, pauseAtBlock,
+                count, pendingField, jobsField, modListField, fluidHolderField)) {
+            member.setAccessible(true);
+        }
+        Map<UUID, Object> pending = (Map<UUID, Object>) pendingField.get(null);
+        Map<UUID, Object> jobs = (Map<UUID, Object>) jobsField.get(null);
+        Object previousModList = modListField.get(null);
+        Object previousFluidHolder = fluidHolderField.get(NeoForgeMod.EMPTY_TYPE);
+        // Entity construction needs the empty-fluid holder, but no world/registry loader runs in this check.
+        fluidHolderField.set(NeoForgeMod.EMPTY_TYPE, Holder.direct(new FluidType(FluidType.Properties.create())));
+        ModList.of(List.of(), List.of());
+        setField(ModList.get(), "indexedMods", Map.of());
+        DropTestLevel level = allocateWithoutConstructor(DropTestLevel.class);
+        level.rules = new GameRules();
+        Field random = Level.class.getDeclaredField("random");
+        random.setAccessible(true);
+        random.set(level, RandomSource.create());
+        DropTestPlayer player = allocateWithoutConstructor(DropTestPlayer.class);
+        player.setUUID(UUID.randomUUID());
+        player.testLevel = level;
+        player.connection = allocateWithoutConstructor(DropTestConnection.class);
+        Field position = Entity.class.getDeclaredField("position");
+        position.setAccessible(true);
+        position.set(player, Vec3.ZERO);
+        level.owner = player.getUUID();
+        Object drops = constructor.newInstance(false);
+        Object job = allocateWithoutConstructor(jobType);
+        setField(job, "player", player);
+        setField(job, "drops", drops);
+        setField(job, "level", level);
+        setField(job, "mode", ChainMode.REGION);
+        setField(job, "targetBlock", Blocks.STONE);
+        setField(job, "frontier", new ArrayDeque<>());
+        setField(job, "region", true);
+        setField(job, "paused", true);
+        setField(job, "regionMin", BlockPos.ZERO);
+        setField(job, "regionMax", new BlockPos(1, 1, 1));
+        boolean consumeHunger = Config.CONSUME_HUNGER.getAsBoolean();
+        Config.CONSUME_HUNGER.set(true);
+        jobs.put(player.getUUID(), job);
+        try {
+            add.invoke(drops, new ItemStack(Items.DIAMOND, 48));
+            pending.put(player.getUUID(), drops);
+            for (int tick = 0; tick < 39; tick++) {
+                tickJob.invoke(job);
+            }
+            require(level.entities == 0 && !(boolean) empty.invoke(drops),
+                    "Periodic delivery emitted drops before tick 40");
+            tickJob.invoke(job);
+            require(level.entities == 1 && level.itemCount == 48 && (boolean) empty.invoke(drops),
+                    "Periodic delivery did not emit the buffered items at tick 40");
+            require(count.getLong(drops) == 48 && !pending.containsKey(player.getUUID()),
+                    "Periodic delivery reset the target counter or retained capture ownership");
+            flush.invoke(job);
+            require(level.entities == 1, "Repeated delivery duplicated emitted drops");
+
+            addExperience.invoke(drops, 7);
+            require(!(boolean) empty.invoke(drops), "Experience-only buffer was treated as empty");
+            pending.put(player.getUUID(), drops);
+            for (int tick = 0; tick < 40; tick++) {
+                tickJob.invoke(job);
+            }
+            require(level.experience == 7 && (boolean) empty.invoke(drops) && count.getLong(drops) == 48,
+                    "Experience-only delivery lost XP or changed the item target counter");
+
+            add.invoke(drops, new ItemStack(Items.IRON_INGOT, 5));
+            pending.put(player.getUUID(), drops);
+            int beforePause = level.entities;
+            setField(job, "paused", false);
+            pause.invoke(job);
+            require(level.entities == beforePause + 1 && level.itemCount == 53
+                            && (boolean) empty.invoke(drops) && count.getLong(drops) == 53,
+                    "Pausing a region did not immediately release its earned items");
+            pause.invoke(job);
+            flush.invoke(job);
+            require(level.entities == beforePause + 1, "Repeated pause or finish delivery duplicated items");
+
+            add.invoke(drops, new ItemStack(Items.IRON_INGOT, 3));
+            pending.put(player.getUUID(), drops);
+            pauseAtBlock.invoke(job, new BlockPos(1, 0, 0));
+            require(level.itemCount == 56 && (boolean) empty.invoke(drops),
+                    "A blocking block pause retained its earned items");
+
+            add.invoke(drops, new ItemStack(Items.IRON_INGOT, 2));
+            pending.put(player.getUUID(), drops);
+            player.testLevel = allocateWithoutConstructor(DropTestLevel.class);
+            ((DropTestLevel) player.testLevel).rules = new GameRules();
+            ((DropTestLevel) player.testLevel).owner = player.getUUID();
+            random.set(player.testLevel, RandomSource.create());
+            tickJob.invoke(job);
+            DropTestLevel destination = (DropTestLevel) player.testLevel;
+            require(destination.itemCount == 2 && (boolean) empty.invoke(drops)
+                            && count.getLong(drops) == 58 && !jobs.containsKey(player.getUUID()),
+                    "Changing dimensions discarded buffered drops or retained the old job");
+        } finally {
+            pending.remove(player.getUUID(), drops);
+            jobs.remove(player.getUUID(), job);
+            Config.CONSUME_HUNGER.set(consumeHunger);
+            modListField.set(null, previousModList);
+            fluidHolderField.set(NeoForgeMod.EMPTY_TYPE, previousFluidHolder);
+        }
+    }
+
+    private static final class DropTestLevel extends ServerLevel {
+        private GameRules rules;
+        private UUID owner;
+        private int entities;
+        private int itemCount;
+        private int experience;
+
+        private DropTestLevel() {
+            super(null, null, null, null, null, null, null, false, 0L, List.of(), false, null);
+        }
+
+        @Override
+        public GameRules getGameRules() {
+            return rules;
+        }
+
+        @Override
+        public boolean addFreshEntity(Entity entity) {
+            try {
+                Field field = ChainEvents.class.getDeclaredField("PENDING_DROPS");
+                field.setAccessible(true);
+                require(!((Map<?, ?>) field.get(null)).containsKey(owner),
+                        "Emitted drops still belonged to a pending capture buffer");
+            } catch (ReflectiveOperationException exception) {
+                throw new AssertionError(exception);
+            }
+            entities++;
+            if (entity instanceof ItemEntity item) {
+                itemCount += item.getItem().getCount();
+            } else if (entity instanceof ExperienceOrb orb) {
+                experience += orb.getValue();
+            }
+            return true;
+        }
+
+        @Override
+        public <T extends Entity> List<T> getEntities(EntityTypeTest<Entity, T> type, AABB bounds,
+                java.util.function.Predicate<? super T> predicate) {
+            return List.of();
+        }
+    }
+
+    private static final class DropTestPlayer extends ServerPlayer {
+        private ServerLevel testLevel;
+
+        private DropTestPlayer() {
+            super(null, null, null, null);
+        }
+
+        @Override
+        public ServerLevel serverLevel() {
+            return testLevel;
+        }
+
+        @Override
+        public boolean isAlive() {
+            return true;
+        }
+
+        @Override
+        public boolean isSpectator() {
+            return false;
+        }
+
+        @Override
+        public GameProfile getGameProfile() {
+            return new GameProfile(getUUID(), "DropDeliveryCheck");
+        }
+
+        @Override
+        public void displayClientMessage(Component component, boolean actionBar) {
+        }
+    }
+
+    private static final class DropTestConnection extends ServerGamePacketListenerImpl {
+        private DropTestConnection() {
+            super(null, null, null, null);
+        }
+
+        @Override
+        public void send(Packet<?> packet) {
+        }
     }
 
     private static void checkBlastTargetParsing() {

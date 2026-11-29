@@ -5,7 +5,8 @@
   "compatibilityLevel": "JAVA_17",
   "mixins": [
     "Ae2WirelessTerminalsPickupMixin",
-    "Ae2BypassDropMergeMixin"
+    "Ae2BypassDropMergeMixin",
+    "ItemEntityDropTraceMixin"
   ],
   "injectors": {
     "defaultRequire": 0
