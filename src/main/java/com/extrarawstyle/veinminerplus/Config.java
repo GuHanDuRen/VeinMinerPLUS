@@ -12,6 +12,8 @@ public final class Config {
     public static final int DEFAULT_MAX_NORMAL_BLOCKS_PER_TICK = 32;
     public static final int DEFAULT_MAX_BLAST_BLOCKS = 32767;
     public static final int DEFAULT_MAX_BLAST_BLOCKS_PER_TICK = 64;
+    public static final int DEFAULT_MAX_REGION_BLOCKS_PER_TICK = 512;
+    public static final int DEFAULT_MAX_REPLACE_BLOCKS_PER_TICK = 256;
     public static final int DEFAULT_BLAST_SEARCH_DISTANCE = 48;
     public static final int DEFAULT_BLAST_CHUNK_SCANS_PER_TICK = 8;
     public static final int MAX_BLAST_CHUNK_SCANS_PER_TICK = 1024;
@@ -45,6 +47,14 @@ public final class Config {
     public static final ModConfigSpec.IntValue MAX_BLAST_BLOCKS_PER_TICK = BUILDER
             .comment("Maximum blast blocks broken per server tick. Range: 1-2147483647.")
             .defineInRange("maxBlastBlocksPerTick", DEFAULT_MAX_BLAST_BLOCKS_PER_TICK, 1, Integer.MAX_VALUE);
+
+    public static final ModConfigSpec.IntValue MAX_REGION_BLOCKS_PER_TICK = BUILDER
+            .comment("Maximum region blast blocks per server tick. Actual speed depends on server load.")
+            .defineInRange("maxRegionBlocksPerTick", DEFAULT_MAX_REGION_BLOCKS_PER_TICK, 1, Integer.MAX_VALUE);
+
+    public static final ModConfigSpec.IntValue MAX_REPLACE_BLOCKS_PER_TICK = BUILDER
+            .comment("Maximum replacements per server tick, including air fills. Actual speed depends on server load.")
+            .defineInRange("maxReplaceBlocksPerTick", DEFAULT_MAX_REPLACE_BLOCKS_PER_TICK, 1, Integer.MAX_VALUE);
 
     public static final ModConfigSpec.IntValue BLAST_SEARCH_DISTANCE = BUILDER
             .comment("Maximum blast search distance from each found block. Range: 3-2147483647.")

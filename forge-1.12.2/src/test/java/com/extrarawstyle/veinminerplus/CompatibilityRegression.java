@@ -39,6 +39,7 @@ import net.minecraft.entity.item.EntityXPOrb;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.entity.player.PlayerCapabilities;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
@@ -46,6 +47,7 @@ import net.minecraft.item.EnumDyeColor;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.text.ITextComponent;
 import net.minecraft.util.text.TextComponentTranslation;
@@ -53,9 +55,12 @@ import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.WorldProviderSurface;
 import net.minecraft.world.storage.WorldInfo;
+import net.minecraftforge.common.config.Configuration;
+import net.minecraftforge.common.util.BlockSnapshot;
 import net.minecraftforge.fml.relauncher.FMLInjectionData;
 import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
 import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.items.ItemStackHandler;
 import net.minecraftforge.oredict.OreDictionary;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
@@ -81,6 +86,11 @@ public final class CompatibilityRegression {
         blastTargetInput();
         blastTargets();
         regionLifecycle();
+        require(XrayClientState.canAccept(new ItemStack(Blocks.STONE))
+                        && XrayClientState.canAccept(new ItemStack(Blocks.DIAMOND_ORE))
+                        && !XrayClientState.canAccept(new ItemStack(Items.DIAMOND))
+                        && !XrayClientState.canAccept(ItemStack.EMPTY),
+                "X-ray selection must accept ordinary blocks and ores but reject loose items and empty slots");
         blacklist();
         lateOreRegistration();
         for (String argument : arguments) {
@@ -237,12 +247,13 @@ public final class CompatibilityRegression {
         buffer = Unpooled.buffer();
         try {
             NetworkHandler.ConfigUpdateMessage update = new NetworkHandler.ConfigUpdateMessage(
-                    64, 8, 128, 16, 12, 2, 15, true, false, false, true, 0,
+                    64, 8, 128, 16, 511, 233, 12, 2, 15, true, false, false, true, 0,
                     repeat('a', NetworkHandler.MAX_WHITELIST_TEXT_LENGTH), "minecraft:stone");
             update.toBytes(buffer);
             NetworkHandler.ConfigUpdateMessage decoded = new NetworkHandler.ConfigUpdateMessage();
             decoded.fromBytes(buffer);
-            require(update.clearFluids == decoded.clearFluids && update.blockWhitelist.equals(decoded.blockWhitelist)
+            require(decoded.maxRegionBlocksPerTick == 511 && decoded.maxReplaceBlocksPerTick == 233
+                    && update.clearFluids == decoded.clearFluids && update.blockWhitelist.equals(decoded.blockWhitelist)
                     && update.blockBlacklist.equals(decoded.blockBlacklist), "Config update mixed up rule lists");
             buffer.clear();
             update.blockBlacklist = repeat('b', NetworkHandler.MAX_WHITELIST_TEXT_LENGTH + 1);
@@ -395,6 +406,8 @@ public final class CompatibilityRegression {
                     && !jobs.containsKey(player.getUniqueID()),
                     "Dimension change flushed into the old world before finishing");
 
+            checkReplacement(player, nextWorld);
+
             ClassNode events = new ClassNode();
             try (InputStream input = CompatibilityRegression.class.getResourceAsStream("ChainEvents.class")) {
                 new ClassReader(readAll(input)).accept(events, 0);
@@ -444,6 +457,37 @@ public final class CompatibilityRegression {
         }
     }
 
+    private static void checkReplacement(DropTestPlayer player, DropTestWorld world) {
+        Replacement materials = new Replacement();
+        player.capabilities = new PlayerCapabilities();
+        player.inventory.currentItem = 2;
+        ItemStack pickaxe = new ItemStack(Items.DIAMOND_PICKAXE);
+        player.inventory.setInventorySlotContents(2, pickaxe);
+        player.inventory.setInventorySlotContents(9, new ItemStack(Blocks.DIRT));
+        ItemStack target = Replacement.target(player, 9);
+        world.state = Blocks.AIR.getDefaultState();
+        world.rejectPlacement = true;
+        require(!materials.place(world, player, BlockPos.ORIGIN, target)
+                        && player.inventory.getStackInSlot(9).getCount() == 1 && !world.captureBlockSnapshots,
+                "Rejected placement consumed dirt or left snapshot capture enabled");
+        world.rejectPlacement = false;
+        require(materials.place(world, player, BlockPos.ORIGIN, target) && world.state.getBlock() == Blocks.DIRT
+                        && player.inventory.getStackInSlot(9).isEmpty() && player.inventory.currentItem == 2
+                        && player.getHeldItemMainhand() == pickaxe,
+                "Replacement failed to consume the last dirt block without changing the pickaxe");
+        ItemStackHandler bag = new ItemStackHandler(3);
+        ItemStack wool = new ItemStack(Blocks.WOOL, 1, 14);
+        bag.setStackInSlot(0, new ItemStack(Blocks.WOOL, 1, 0));
+        bag.setStackInSlot(1, wool.copy().setStackDisplayName("Reserved"));
+        bag.setStackInSlot(2, wool.copy());
+        BackpackMaterial material = BackpackMaterial.find(bag, wool);
+        require(material != null && !material.use(player, wool, () -> false)
+                        && bag.getStackInSlot(2).getCount() == 1, "Failed placement lost backpack wool");
+        require(material.use(player, wool, () -> true) && bag.getStackInSlot(2).isEmpty()
+                        && BackpackMaterial.find(bag, wool) == null && bag.getStackInSlot(0).getCount() == 1
+                        && bag.getStackInSlot(1).getCount() == 1, "Backpack used wool with different metadata or tags");
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<UUID, Object> miningMap(String name) throws Exception {
         Field field = ChainEvents.class.getDeclaredField(name);
@@ -455,6 +499,9 @@ public final class CompatibilityRegression {
         private DropTestPlayer() {
             super(null, null, null, null);
         }
+
+        @Override public boolean isCreative() { return false; }
+        @Override public void addStat(net.minecraft.stats.StatBase stat, int amount) {}
 
         @Override
         public boolean isSpectator() {
@@ -469,10 +516,31 @@ public final class CompatibilityRegression {
     private static final class DropTestWorld extends WorldServer {
         private List<Entity> spawned;
         private UUID owner;
+        private IBlockState state;
+        private boolean rejectPlacement;
 
         private DropTestWorld() {
             super(null, null, null, 0, null);
         }
+
+        @Override public boolean isBlockModifiable(EntityPlayer player, BlockPos pos) { return true; }
+        @Override public IBlockState getBlockState(BlockPos pos) { return state; }
+        @Override public net.minecraft.tileentity.TileEntity getTileEntity(BlockPos pos) { return null; }
+        @Override public boolean mayPlace(Block block, BlockPos pos, boolean skip, EnumFacing side, Entity placer) {
+            require(((EntityPlayer) placer).getHeldItemMainhand().getItem() == Items.DIAMOND_PICKAXE,
+                    "Temporary hand swap during placement");
+            return true;
+        }
+        @Override public boolean setBlockState(BlockPos pos, IBlockState block, int flags) {
+            if (rejectPlacement) return false;
+            if (captureBlockSnapshots) capturedBlockSnapshots.add(BlockSnapshot.getBlockSnapshot(this, pos, flags));
+            state = block;
+            return true;
+        }
+        @Override public void markAndNotifyBlock(BlockPos pos, net.minecraft.world.chunk.Chunk chunk,
+                IBlockState oldState, IBlockState newState, int flags) {}
+        @Override public void playSound(EntityPlayer player, BlockPos pos, net.minecraft.util.SoundEvent sound,
+                net.minecraft.util.SoundCategory category, float volume, float pitch) {}
 
         @Override
         public boolean spawnEntity(Entity entity) {
@@ -680,7 +748,7 @@ public final class CompatibilityRegression {
         ChainEvents.setMode(player, ChainMode.REGION.id());
         try {
             pending.put(player.getUniqueID(), box);
-            ChainEvents.controlRegion(player, RegionAction.START, false);
+            ChainEvents.controlRegion(player, RegionAction.START, false, -1);
             require(!pending.containsKey(player.getUniqueID()), "A region from another world was retained on start");
 
             pending.put(player.getUniqueID(), box);
@@ -735,11 +803,34 @@ public final class CompatibilityRegression {
                 "Rule normalization changed");
         Path directory = Files.createTempDirectory("veinminerplus-rules-regression");
         Path file = directory.resolve("veinminerplus.cfg");
+        Path clientFile = directory.resolve("veinminerplus-client.cfg");
         try {
             Field minecraftHome = FMLInjectionData.class.getDeclaredField("minecraftHome");
             minecraftHome.setAccessible(true);
             minecraftHome.set(null, directory.toFile());
+            Files.write(clientFile, Arrays.asList("client {", "    B:customStartupAnimation=false", "}"));
+            ClientConfig client = new ClientConfig(clientFile.toFile());
+            require(!client.isGammaOverrideEnabled(), "Gamma override must default to off");
+            for (boolean enabled : new boolean[] { true, false }) {
+                client.setGammaOverride(enabled);
+                client = new ClientConfig(clientFile.toFile());
+                require(client.isGammaOverrideEnabled() == enabled, "Gamma override did not survive reload");
+                Configuration saved = new Configuration(clientFile.toFile());
+                require(!saved.get(Configuration.CATEGORY_CLIENT, "customStartupAnimation", true).getBoolean(),
+                        "Saving gamma changed the startup animation setting");
+            }
             Bootstrap.register();
+            EntityPlayerMP player = testPlayer();
+            ItemStack wool = new ItemStack(Blocks.WOOL, 8, 14).setStackDisplayName("Roof");
+            player.inventory.setInventorySlotContents(9, wool);
+            client.rememberReplacement(Replacement.target(player, 9));
+            ItemStack target = new ClientConfig(clientFile.toFile()).lastReplacement();
+            player.inventory.setInventorySlotContents(9, new ItemStack(Blocks.WOOL, 1, 0).setStackDisplayName("Roof"));
+            player.inventory.setInventorySlotContents(10, new ItemStack(Blocks.WOOL, 1, 14));
+            require(Replacement.findSlot(player, target) == -1, "Reused wool with different metadata or tags");
+            wool.setCount(3);
+            player.inventory.setInventorySlotContents(26, wool);
+            require(Replacement.findSlot(player, target) == 26, "Lost replacement after reload and restock");
             Config.load(file.toFile());
             require(Config.blockBlacklist.isEmpty(), "New configuration enables a blacklist");
             require(!Config.isBlockBlacklisted(Blocks.STONE.getDefaultState()), "Default blocks stone");
@@ -749,12 +840,14 @@ public final class CompatibilityRegression {
             require(!Config.isBlockBlacklisted(Blocks.STONE.getDefaultState()), "Cleared rules still block stone");
             UnGeneratedChunkOptimization.cacheResult(10, 20, Collections.<BlockPos>emptyList());
             Config.load(file.toFile());
+            require(Config.maxBlastBlocks == Config.DEFAULT_MAX_BLAST_BLOCKS, "Default blast limit did not survive config reload");
             require(expected.equals(Config.blockBlacklist), "Blacklist did not persist");
             require(Config.isBlockBlacklisted(Blocks.STONE.getDefaultState()), "Reload ignored blacklist");
             require(UnGeneratedChunkOptimization.getCachedResult(10, 20) == null,
                     "Config reload retained an obsolete chunk scan");
             debugCommand(file);
         } finally {
+            Files.deleteIfExists(clientFile);
             Files.deleteIfExists(file);
             Files.deleteIfExists(directory);
         }

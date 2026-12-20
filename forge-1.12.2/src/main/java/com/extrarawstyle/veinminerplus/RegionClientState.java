@@ -92,7 +92,7 @@ public final class RegionClientState {
     public static void onRenderWorld(RenderWorldLastEvent event) {
         Minecraft minecraft = Minecraft.getMinecraft();
         if (minecraft.world == null || minecraft.player == null
-                || VeinMinerPlusClient.clientMode != ChainMode.REGION) {
+                || !VeinMinerPlusClient.clientMode.isRegion()) {
             return;
         }
         if (firstCorner == null && activeMin == null) {

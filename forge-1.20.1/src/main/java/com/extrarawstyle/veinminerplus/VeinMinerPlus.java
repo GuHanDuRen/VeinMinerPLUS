@@ -31,7 +31,6 @@ public class VeinMinerPlus {
         if (event.getConfig().getSpec() != Config.SPEC) {
             return;
         }
-        ChainEvents.invalidateChunkScanCache();
         var server = ServerLifecycleHooks.getCurrentServer();
         if (server != null) {
             server.execute(() -> {

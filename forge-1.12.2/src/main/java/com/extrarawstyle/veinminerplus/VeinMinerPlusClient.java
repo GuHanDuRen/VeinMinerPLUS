@@ -1,5 +1,6 @@
 package com.extrarawstyle.veinminerplus;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.Collections;
@@ -15,7 +16,11 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.ScaledResolution;
+import net.minecraft.client.renderer.EntityRenderer;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.renderer.texture.ITextureObject;
+import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockContainer;
@@ -31,11 +36,13 @@ import net.minecraft.util.math.RayTraceResult;
 import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraft.util.text.TextFormatting;
 import net.minecraft.world.World;
+import net.minecraftforge.client.settings.KeyConflictContext;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.InputEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 import net.minecraftforge.items.CapabilityItemHandler;
@@ -52,6 +59,8 @@ public final class VeinMinerPlusClient {
             Keyboard.KEY_NONE, "key.categories.veinminerplus");
     static final KeyBinding COPY_ORE_TAGS_KEY = new KeyBinding("key.veinminerplus.copy_ore_tags",
             Keyboard.KEY_NONE, "key.categories.veinminerplus");
+    private static final KeyBinding GAMMA_OVERRIDE_KEY = new KeyBinding("key.veinminerplus.gamma_override",
+            KeyConflictContext.IN_GAME, Keyboard.KEY_NONE, "key.categories.veinminerplus");
     static final KeyBinding WHITELIST_SELECT_KEY = new KeyBinding("key.veinminerplus.whitelist_select",
             Keyboard.KEY_RETURN, "key.categories.veinminerplus");
     static final KeyBinding XRAY_KEY = new KeyBinding("key.veinminerplus.xray", Keyboard.KEY_APOSTROPHE,
@@ -77,6 +86,10 @@ public final class VeinMinerPlusClient {
     private static boolean blastTargetKeySuppressed;
     private static ChainMode pendingBlastTargetMode;
     private static boolean registered;
+    static ClientConfig clientConfig;
+    private static DynamicTexture fullBrightLightmap;
+    private static ResourceLocation lightmapLocation;
+    private static ITextureObject normalLightmap;
     private static VeinMinerConfigScreen whitelistSelectionScreen;
     private static VeinMinerConfigScreen pendingWhitelistSelectionReturn;
     private static boolean whitelistSelectionActive;
@@ -126,6 +139,12 @@ public final class VeinMinerPlusClient {
                 estimatedFaceAxis = null;
                 return;
             }
+            if (clientConfig == null) {
+                clientConfig = new ClientConfig(new File(minecraft.mcDataDir, "config/veinminerplus-client.cfg"));
+                if (clientConfig.isGammaOverrideEnabled()) {
+                    setGammaOverride(minecraft, true);
+                }
+            }
             if (chainProgressVisible && chainProgressHideTicks > 0) {
                 chainProgressHideTicks--;
                 if (chainProgressHideTicks == 0) {
@@ -136,6 +155,15 @@ public final class VeinMinerPlusClient {
                 lowTpsRadiusNotice = null;
             }
             restorePendingWhitelistSelection(minecraft);
+            while (GAMMA_OVERRIDE_KEY.isPressed()) {
+                if (minecraft.currentScreen == null) {
+                    boolean enabled = normalLightmap == null;
+                    setGammaOverride(minecraft, enabled);
+                    clientConfig.setGammaOverride(enabled);
+                    minecraft.player.sendStatusMessage(new TextComponentTranslation(enabled
+                            ? "message.veinminerplus.gamma_override.on" : "message.veinminerplus.gamma_override.off"), true);
+                }
+            }
             syncKeyState();
             XrayClientState.tick(minecraft);
         }
@@ -147,10 +175,34 @@ public final class VeinMinerPlusClient {
             ClientRegistry.registerKeyBinding(AE_STORAGE_BYPASS_KEY);
             ClientRegistry.registerKeyBinding(COPY_BLOCK_ID_KEY);
             ClientRegistry.registerKeyBinding(COPY_ORE_TAGS_KEY);
+            ClientRegistry.registerKeyBinding(GAMMA_OVERRIDE_KEY);
             ClientRegistry.registerKeyBinding(WHITELIST_SELECT_KEY);
             ClientRegistry.registerKeyBinding(XRAY_KEY);
             ClientRegistry.registerKeyBinding(REGION_MENU_KEY);
             registered = true;
+        }
+    }
+
+    public static float shaderNightVision(float original) {
+        return normalLightmap != null ? 1.0F : original;
+    }
+
+    private static void setGammaOverride(Minecraft minecraft, boolean enabled) {
+        TextureManager textures = minecraft.getTextureManager();
+        if (enabled) {
+            if (fullBrightLightmap == null) {
+                fullBrightLightmap = new DynamicTexture(1, 1);
+                fullBrightLightmap.getTextureData()[0] = 0xFFFFFFFF;
+                fullBrightLightmap.updateDynamicTexture();
+            }
+            // Vanilla keeps updating its own lightmap while the renderer samples the white texture.
+            lightmapLocation = ReflectionHelper.getPrivateValue(EntityRenderer.class, minecraft.entityRenderer,
+                    "locationLightMap", "field_110922_T");
+            normalLightmap = textures.getTexture(lightmapLocation);
+            textures.loadTexture(lightmapLocation, fullBrightLightmap);
+        } else {
+            textures.loadTexture(lightmapLocation, normalLightmap);
+            normalLightmap = null;
         }
     }
 
@@ -170,12 +222,15 @@ public final class VeinMinerPlusClient {
             openRegionControlScreen();
             return;
         }
-        if (XRAY_KEY.isPressed() && minecraft.player != null && minecraft.world != null
+        if (XRAY_KEY.isPressed() && !Keyboard.isRepeatEvent() && minecraft.player != null && minecraft.world != null
                 && minecraft.currentScreen == null) {
-            clientMode = ChainMode.XRAY;
-            RegionClientState.clearFirstCorner();
-            NetworkHandler.sendModeChange(clientMode);
-            minecraft.displayGuiScreen(new XraySelectionScreen());
+            if (isXrayMode()) {
+                minecraft.displayGuiScreen(new XraySelectionScreen());
+            } else {
+                setClientMode(ChainMode.XRAY);
+                NetworkHandler.sendModeChange(clientMode);
+                minecraft.player.sendStatusMessage(new TextComponentTranslation("message.veinminerplus.xray_switched"), true);
+            }
             return;
         }
         if (minecraft.player != null && minecraft.world != null && minecraft.currentScreen == null) {
@@ -342,7 +397,7 @@ public final class VeinMinerPlusClient {
         pendingWhitelistSelectionReturn = null;
         whitelistSelectionActive = false;
         blacklistSelection = false;
-        clientMode = ChainMode.fromOrdinal(config.mode);
+        setClientMode(ChainMode.fromOrdinal(config.mode));
         clientNormalLimit = config.maxNormalBlocks;
         updateBlacklist(config.blockBlacklist);
         Minecraft.getMinecraft().displayGuiScreen(new VeinMinerConfigScreen(config));
@@ -380,7 +435,7 @@ public final class VeinMinerPlusClient {
     static void openRegionControlScreen() {
         Minecraft minecraft = Minecraft.getMinecraft();
         if (minecraft.player == null || minecraft.world == null || minecraft.currentScreen != null
-                || clientMode != ChainMode.REGION) {
+                || !clientMode.isRegion()) {
             return;
         }
         releaseKeyState();
@@ -429,8 +484,8 @@ public final class VeinMinerPlusClient {
     }
 
     static void setClientMode(ChainMode mode) {
-        if (mode != ChainMode.REGION) {
-            RegionClientState.clearFirstCorner();
+        if (mode != clientMode) {
+            RegionClientState.clear();
         }
         clientMode = mode;
     }
@@ -559,7 +614,7 @@ public final class VeinMinerPlusClient {
                     releaseKeyState();
                     pendingBlastTargetMode = clientMode;
                     NetworkHandler.requestBlastTarget(clientMode);
-                } else if (clientMode == ChainMode.REGION) {
+                } else if (clientMode.isRegion()) {
                     // Same chord stages the region picker: pick, submit, start,
                     // or resume, one step per press.
                     releaseKeyState();
@@ -572,7 +627,7 @@ public final class VeinMinerPlusClient {
         // mines there, so no chord is needed.
         boolean pickChord = chainDown && !GuiScreen.isCtrlKeyDown() && !GuiScreen.isShiftKeyDown();
         if (minecraft.player != null && minecraft.world != null && minecraft.currentScreen == null
-                && !whitelistSelectionActive && clientMode == ChainMode.REGION
+                && !whitelistSelectionActive && clientMode.isRegion()
                 && pickChord && !regionPickChordHeld) {
             releaseKeyState();
             selectRegionCorner(minecraft);
@@ -580,7 +635,7 @@ public final class VeinMinerPlusClient {
         regionPickChordHeld = pickChord;
         boolean held = minecraft.player != null && minecraft.world != null && minecraft.currentScreen == null
                 && CHAIN_KEY.isKeyDown() && !(clientMode.isBlast() && chord)
-                && clientMode != ChainMode.REGION
+                && !clientMode.isRegion()
                 && !blastTargetKeySuppressed && pendingBlastTargetMode == null;
         boolean bypassAeStorage = held && (AE_STORAGE_BYPASS_KEY.isKeyDown()
                 || (AE_STORAGE_BYPASS_KEY.getKeyCode() == Keyboard.KEY_LSHIFT

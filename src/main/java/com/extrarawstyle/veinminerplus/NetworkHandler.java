@@ -7,11 +7,12 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "13";
+    private static final String PROTOCOL_VERSION = "15";
     static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -83,7 +84,7 @@ public final class NetworkHandler {
         registrar.playToServer(RegionControlPayload.TYPE, RegionControlPayload.STREAM_CODEC,
                 (payload, context) -> context.enqueueWork(() -> {
                     if (context.player() instanceof ServerPlayer player) {
-                        ChainEvents.controlRegion(player, payload.action(), payload.autoSkip());
+                        ChainEvents.controlRegion(player, payload.action(), payload.autoSkip(), payload.targetSlot(), payload.savedTarget());
                     }
                 }));
         registrar.playToClient(RegionStatusPayload.TYPE, RegionStatusPayload.STREAM_CODEC,
@@ -137,8 +138,8 @@ public final class NetworkHandler {
         PacketDistributor.sendToServer(new RegionSelectPayload(first.asLong(), second.asLong()));
     }
 
-    static void sendRegionControl(int action, boolean autoSkip) {
-        PacketDistributor.sendToServer(new RegionControlPayload(action, autoSkip));
+    static void sendRegionControl(int action, boolean autoSkip, int targetSlot, ItemStack savedTarget) {
+        PacketDistributor.sendToServer(new RegionControlPayload(action, autoSkip, targetSlot, savedTarget));
     }
 
     static void sendRegionStatus(ServerPlayer player, RegionPhase phase, BlockPos min, BlockPos max,
@@ -152,6 +153,8 @@ public final class NetworkHandler {
         Config.MAX_NORMAL_BLOCKS_PER_TICK.set(Mth.clamp(payload.maxNormalBlocksPerTick(), 1, Integer.MAX_VALUE));
         Config.MAX_BLAST_BLOCKS.set(Mth.clamp(payload.maxBlastBlocks(), 32, Integer.MAX_VALUE));
         Config.MAX_BLAST_BLOCKS_PER_TICK.set(Mth.clamp(payload.maxBlastBlocksPerTick(), 1, Integer.MAX_VALUE));
+        Config.MAX_REGION_BLOCKS_PER_TICK.set(Mth.clamp(payload.maxRegionBlocksPerTick(), 1, Integer.MAX_VALUE));
+        Config.MAX_REPLACE_BLOCKS_PER_TICK.set(Mth.clamp(payload.maxReplaceBlocksPerTick(), 1, Integer.MAX_VALUE));
         Config.BLAST_SEARCH_DISTANCE.set(Mth.clamp(payload.blastSearchDistance(), 3, Integer.MAX_VALUE));
         Config.BLAST_CHUNK_SCANS_PER_TICK.set(Mth.clamp(payload.blastChunkScansPerTick(), 1,
                 Config.MAX_BLAST_CHUNK_SCANS_PER_TICK));
@@ -273,7 +276,8 @@ public final class NetworkHandler {
     }
 
     public record ConfigSnapshotPayload(int maxNormalBlocks, int maxNormalBlocksPerTick,
-            int maxBlastBlocks, int maxBlastBlocksPerTick, int blastSearchDistance,
+            int maxBlastBlocks, int maxBlastBlocksPerTick, int maxRegionBlocksPerTick, int maxReplaceBlocksPerTick,
+            int blastSearchDistance,
             int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
             boolean blastAutoReduceRadius,
             boolean consumeHunger, boolean clearFluids, int mode, String blockWhitelist,
@@ -286,7 +290,8 @@ public final class NetworkHandler {
         static ConfigSnapshotPayload current(ServerPlayer player) {
             return new ConfigSnapshotPayload(Config.MAX_NORMAL_BLOCKS.getAsInt(),
                     Config.MAX_NORMAL_BLOCKS_PER_TICK.getAsInt(), Config.MAX_BLAST_BLOCKS.getAsInt(),
-                    Config.MAX_BLAST_BLOCKS_PER_TICK.getAsInt(), Config.BLAST_SEARCH_DISTANCE.getAsInt(),
+                    Config.MAX_BLAST_BLOCKS_PER_TICK.getAsInt(), Config.MAX_REGION_BLOCKS_PER_TICK.getAsInt(),
+                    Config.MAX_REPLACE_BLOCKS_PER_TICK.getAsInt(), Config.BLAST_SEARCH_DISTANCE.getAsInt(),
                     Config.BLAST_CHUNK_SCANS_PER_TICK.getAsInt(),
                     Config.BLAST_LOW_TPS_THRESHOLD.getAsInt(), Config.BLAST_MANHATTAN.getAsBoolean(),
                     Config.BLAST_AUTO_REDUCE_RADIUS.getAsBoolean(), Config.CONSUME_HUNGER.getAsBoolean(),
@@ -316,15 +321,23 @@ public final class NetworkHandler {
         }
     }
 
-    public record RegionControlPayload(int action, boolean autoSkip) implements CustomPacketPayload {
+    public record RegionControlPayload(int action, boolean autoSkip, int targetSlot, ItemStack savedTarget) implements CustomPacketPayload {
         public static final Type<RegionControlPayload> TYPE = new Type<>(
                 ResourceLocation.fromNamespaceAndPath(VeinMinerPlus.MODID, "region_control"));
         public static final StreamCodec<RegistryFriendlyByteBuf, RegionControlPayload> STREAM_CODEC = StreamCodec.of(
                 (buffer, payload) -> {
                     buffer.writeVarInt(payload.action());
                     buffer.writeBoolean(payload.autoSkip());
+                    buffer.writeByte(payload.targetSlot());
+                    if (payload.targetSlot() == Replacement.BACKPACK) ItemStack.STREAM_CODEC.encode(buffer, payload.savedTarget());
                 },
-                buffer -> new RegionControlPayload(buffer.readVarInt(), buffer.readBoolean()));
+                buffer -> {
+                    int action = buffer.readVarInt();
+                    boolean skip = buffer.readBoolean();
+                    int slot = buffer.readByte();
+                    return new RegionControlPayload(action, skip, slot,
+                            slot == Replacement.BACKPACK ? ItemStack.STREAM_CODEC.decode(buffer) : ItemStack.EMPTY);
+                });
 
         @Override
         public Type<? extends CustomPacketPayload> type() {
@@ -393,7 +406,8 @@ public final class NetworkHandler {
     }
 
     public record ConfigUpdatePayload(int maxNormalBlocks, int maxNormalBlocksPerTick,
-            int maxBlastBlocks, int maxBlastBlocksPerTick, int blastSearchDistance,
+            int maxBlastBlocks, int maxBlastBlocksPerTick, int maxRegionBlocksPerTick, int maxReplaceBlocksPerTick,
+            int blastSearchDistance,
             int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
             boolean blastAutoReduceRadius,
             boolean consumeHunger, boolean clearFluids, int mode, String blockWhitelist,
@@ -411,7 +425,8 @@ public final class NetworkHandler {
 
     private static void writeConfigSnapshot(RegistryFriendlyByteBuf buffer, ConfigSnapshotPayload payload) {
         writeConfig(buffer, payload.maxNormalBlocks(), payload.maxNormalBlocksPerTick(), payload.maxBlastBlocks(),
-                payload.maxBlastBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
+                payload.maxBlastBlocksPerTick(), payload.maxRegionBlocksPerTick(),
+                payload.maxReplaceBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
                 payload.blastLowTpsThreshold(),
                 payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(),
                 payload.clearFluids(), payload.mode(),
@@ -421,7 +436,8 @@ public final class NetworkHandler {
     private static ConfigSnapshotPayload readConfigSnapshot(RegistryFriendlyByteBuf buffer) {
         ConfigValues values = readConfig(buffer, MAX_CONFIG_SNAPSHOT_TEXT_LENGTH);
         return new ConfigSnapshotPayload(values.maxNormalBlocks(), values.maxNormalBlocksPerTick(),
-                values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.blastSearchDistance(),
+                values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.maxRegionBlocksPerTick(),
+                values.maxReplaceBlocksPerTick(), values.blastSearchDistance(),
                 values.blastChunkScansPerTick(), values.blastLowTpsThreshold(), values.blastManhattan(),
                 values.blastAutoReduceRadius(),
                 values.consumeHunger(), values.clearFluids(), values.mode(), values.blockWhitelist(),
@@ -430,7 +446,8 @@ public final class NetworkHandler {
 
     private static void writeConfigUpdate(RegistryFriendlyByteBuf buffer, ConfigUpdatePayload payload) {
         writeConfig(buffer, payload.maxNormalBlocks(), payload.maxNormalBlocksPerTick(), payload.maxBlastBlocks(),
-                payload.maxBlastBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
+                payload.maxBlastBlocksPerTick(), payload.maxRegionBlocksPerTick(),
+                payload.maxReplaceBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
                 payload.blastLowTpsThreshold(),
                 payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(),
                 payload.clearFluids(), payload.mode(),
@@ -440,7 +457,8 @@ public final class NetworkHandler {
     private static ConfigUpdatePayload readConfigUpdate(RegistryFriendlyByteBuf buffer) {
         ConfigValues values = readConfig(buffer, MAX_WHITELIST_TEXT_LENGTH);
         return new ConfigUpdatePayload(values.maxNormalBlocks(), values.maxNormalBlocksPerTick(),
-                values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.blastSearchDistance(),
+                values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.maxRegionBlocksPerTick(),
+                values.maxReplaceBlocksPerTick(), values.blastSearchDistance(),
                 values.blastChunkScansPerTick(), values.blastLowTpsThreshold(), values.blastManhattan(),
                 values.blastAutoReduceRadius(),
                 values.consumeHunger(), values.clearFluids(), values.mode(), values.blockWhitelist(),
@@ -449,6 +467,7 @@ public final class NetworkHandler {
 
     private static void writeConfig(RegistryFriendlyByteBuf buffer, int maxNormalBlocks,
             int maxNormalBlocksPerTick, int maxBlastBlocks, int maxBlastBlocksPerTick,
+            int maxRegionBlocksPerTick, int maxReplaceBlocksPerTick,
             int blastSearchDistance, int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
             boolean blastAutoReduceRadius, boolean consumeHunger, boolean clearFluids, int mode,
             String blockWhitelist, String blockBlacklist, int textLimit) {
@@ -456,6 +475,8 @@ public final class NetworkHandler {
         buffer.writeVarInt(maxNormalBlocksPerTick);
         buffer.writeVarInt(maxBlastBlocks);
         buffer.writeVarInt(maxBlastBlocksPerTick);
+        buffer.writeVarInt(maxRegionBlocksPerTick);
+        buffer.writeVarInt(maxReplaceBlocksPerTick);
         buffer.writeVarInt(blastSearchDistance);
         buffer.writeVarInt(blastChunkScansPerTick);
         buffer.writeVarInt(blastLowTpsThreshold);
@@ -469,14 +490,16 @@ public final class NetworkHandler {
     }
 
     private static ConfigValues readConfig(RegistryFriendlyByteBuf buffer, int textLimit) {
-        return new ConfigValues(buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(),
+        return new ConfigValues(buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(),
+                buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(),
                 buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(), buffer.readBoolean(), buffer.readBoolean(),
                 buffer.readBoolean(), buffer.readBoolean(), buffer.readVarInt(), buffer.readUtf(textLimit),
                 buffer.readUtf(textLimit));
     }
 
     private record ConfigValues(int maxNormalBlocks, int maxNormalBlocksPerTick, int maxBlastBlocks,
-            int maxBlastBlocksPerTick, int blastSearchDistance, int blastChunkScansPerTick,
+            int maxBlastBlocksPerTick, int maxRegionBlocksPerTick, int maxReplaceBlocksPerTick,
+            int blastSearchDistance, int blastChunkScansPerTick,
             int blastLowTpsThreshold,
             boolean blastManhattan, boolean blastAutoReduceRadius, boolean consumeHunger, boolean clearFluids,
             int mode, String blockWhitelist, String blockBlacklist) {

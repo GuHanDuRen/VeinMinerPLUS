@@ -16,6 +16,8 @@ public final class Config {
     public static final int DEFAULT_MAX_NORMAL_BLOCKS_PER_TICK = 32;
     public static final int DEFAULT_MAX_BLAST_BLOCKS = 32767;
     public static final int DEFAULT_MAX_BLAST_BLOCKS_PER_TICK = 64;
+    public static final int DEFAULT_MAX_REGION_BLOCKS_PER_TICK = 512;
+    public static final int DEFAULT_MAX_REPLACE_BLOCKS_PER_TICK = 256;
     public static final int DEFAULT_BLAST_SEARCH_DISTANCE = 48;
     public static final int DEFAULT_BLAST_CHUNK_SCANS_PER_TICK = 8;
     public static final int MAX_BLAST_CHUNK_SCANS_PER_TICK = 1024;
@@ -37,6 +39,8 @@ public final class Config {
     public static int maxNormalBlocksPerTick = DEFAULT_MAX_NORMAL_BLOCKS_PER_TICK;
     public static int maxBlastBlocks = DEFAULT_MAX_BLAST_BLOCKS;
     public static int maxBlastBlocksPerTick = DEFAULT_MAX_BLAST_BLOCKS_PER_TICK;
+    public static int maxRegionBlocksPerTick = DEFAULT_MAX_REGION_BLOCKS_PER_TICK;
+    public static int maxReplaceBlocksPerTick = DEFAULT_MAX_REPLACE_BLOCKS_PER_TICK;
     public static int blastSearchDistance = DEFAULT_BLAST_SEARCH_DISTANCE;
     public static int blastChunkScansPerTick = DEFAULT_BLAST_CHUNK_SCANS_PER_TICK;
     public static boolean blastManhattan = DEFAULT_BLAST_MANHATTAN;
@@ -78,6 +82,10 @@ public final class Config {
         maxBlastBlocksPerTick = config.getInt("maxBlastBlocksPerTick", category,
                 DEFAULT_MAX_BLAST_BLOCKS_PER_TICK, 1, Integer.MAX_VALUE,
                 "Maximum blast blocks broken per server tick. Range: 1-2147483647.");
+        maxRegionBlocksPerTick = config.getInt("maxRegionBlocksPerTick", category,
+                DEFAULT_MAX_REGION_BLOCKS_PER_TICK, 1, Integer.MAX_VALUE, "Maximum region blast blocks per tick.");
+        maxReplaceBlocksPerTick = config.getInt("maxReplaceBlocksPerTick", category,
+                DEFAULT_MAX_REPLACE_BLOCKS_PER_TICK, 1, Integer.MAX_VALUE, "Maximum replacements per tick.");
         blastSearchDistance = config.getInt("blastSearchDistance", category, DEFAULT_BLAST_SEARCH_DISTANCE, 3,
                 Integer.MAX_VALUE, "Maximum blast search distance. Range: 3-2147483647.");
         blastChunkScansPerTick = config.getInt("blastChunkScansPerTick", category,
@@ -121,6 +129,8 @@ public final class Config {
         config.get(category, "maxNormalBlocksPerTick", DEFAULT_MAX_NORMAL_BLOCKS_PER_TICK).set(maxNormalBlocksPerTick);
         config.get(category, "maxBlastBlocks", DEFAULT_MAX_BLAST_BLOCKS).set(maxBlastBlocks);
         config.get(category, "maxBlastBlocksPerTick", DEFAULT_MAX_BLAST_BLOCKS_PER_TICK).set(maxBlastBlocksPerTick);
+        config.get(category, "maxRegionBlocksPerTick", DEFAULT_MAX_REGION_BLOCKS_PER_TICK).set(maxRegionBlocksPerTick);
+        config.get(category, "maxReplaceBlocksPerTick", DEFAULT_MAX_REPLACE_BLOCKS_PER_TICK).set(maxReplaceBlocksPerTick);
         config.get(category, "blastSearchDistance", DEFAULT_BLAST_SEARCH_DISTANCE).set(blastSearchDistance);
         config.get(category, "blastChunkScansPerTick", DEFAULT_BLAST_CHUNK_SCANS_PER_TICK).set(blastChunkScansPerTick);
         config.get(category, "blastManhattan", DEFAULT_BLAST_MANHATTAN).set(blastManhattan);

@@ -41,12 +41,14 @@ final class XrayClientState {
     static final int DEFAULT_COLOR = 0xFF5555;
     private static final int[] DEFAULT_COLORS = { 0xFFAA00, 0xFF5555, 0xFFFF55, 0x55FF55, 0x55FFFF,
             0x5599FF, 0xAA55FF, 0xFF55AA, 0xFFFFFF };
-    private static final int SEARCH_RADIUS = 48;
-    private static final int CHUNK_RADIUS = (SEARCH_RADIUS + 15) >> 4;
+    private static final int DEFAULT_SEARCH_RADIUS = 48;
+    static final int MIN_SEARCH_RADIUS = 1;
+    static final int MAX_SEARCH_RADIUS = 128;
     private static final int CHUNKS_PER_TICK = 2;
     private static final int MAX_RENDERED_BLOCKS = 2048;
 
-    private static final List<BlockPos> CHUNK_OFFSETS = createChunkOffsets();
+    private static int searchRadius = DEFAULT_SEARCH_RADIUS;
+    private static List<BlockPos> chunkOffsets = createChunkOffsets(searchRadius);
     private static final List<Selection> SELECTION = new ArrayList<Selection>();
     private static final Map<Block, Integer> SELECTED_BLOCK_COLORS = new HashMap<Block, Integer>();
     private static final Map<Long, List<BlockPos>> MATCHES_BY_CHUNK = new HashMap<Long, List<BlockPos>>();
@@ -78,6 +80,20 @@ final class XrayClientState {
         return DEFAULT_COLORS[index % DEFAULT_COLORS.length];
     }
 
+    static int searchRadius() {
+        return searchRadius;
+    }
+
+    private static void setSearchRadius(int radius) {
+        int clampedRadius = Math.max(MIN_SEARCH_RADIUS, Math.min(MAX_SEARCH_RADIUS, radius));
+        if (searchRadius == clampedRadius) {
+            return;
+        }
+        searchRadius = clampedRadius;
+        chunkOffsets = createChunkOffsets(searchRadius);
+        invalidateScan();
+    }
+
     static List<Selection> selection() {
         loadSelection();
         List<Selection> copy = new ArrayList<Selection>(SLOT_COUNT);
@@ -87,15 +103,16 @@ final class XrayClientState {
         return copy;
     }
 
-    static void setSelection(List<Selection> entries) {
+    static void setSelection(List<Selection> entries, int radius) {
         selectionLoaded = true;
+        setSearchRadius(radius);
         SELECTION.clear();
         SELECTED_BLOCK_COLORS.clear();
         for (int index = 0; index < SLOT_COUNT; index++) {
             Selection entry = index < entries.size() ? entries.get(index)
                     : new Selection(ItemStack.EMPTY, defaultColor(index));
             Block block = blockForStack(entry.stack());
-            boolean valid = OreFamily.key(block) != null;
+            boolean valid = block != null;
             Selection normalized = new Selection(valid ? entry.stack().copy() : ItemStack.EMPTY, entry.color());
             SELECTION.add(normalized);
             if (valid) {
@@ -107,7 +124,7 @@ final class XrayClientState {
     }
 
     static boolean canAccept(ItemStack stack) {
-        return OreFamily.key(blockForStack(stack)) != null;
+        return blockForStack(stack) != null;
     }
 
     static void tick(Minecraft minecraft) {
@@ -128,15 +145,15 @@ final class XrayClientState {
             MATCHES_BY_CHUNK.clear();
         }
         for (int index = 0; index < CHUNKS_PER_TICK; index++) {
-            BlockPos offset = CHUNK_OFFSETS.get(nextChunkOffset);
-            nextChunkOffset = (nextChunkOffset + 1) % CHUNK_OFFSETS.size();
+            BlockPos offset = chunkOffsets.get(nextChunkOffset);
+            nextChunkOffset = (nextChunkOffset + 1) % chunkOffsets.size();
             scanChunk(minecraft, centerChunkX + offset.getX(), centerChunkZ + offset.getZ());
         }
         List<Long> stale = new ArrayList<Long>();
         for (Long key : MATCHES_BY_CHUNK.keySet()) {
             int x = (int) (key.longValue() >> 32);
             int z = (int) key.longValue();
-            if (Math.abs(x - centerChunkX) > CHUNK_RADIUS || Math.abs(z - centerChunkZ) > CHUNK_RADIUS) {
+            if (Math.abs(x - centerChunkX) > chunkRadius() || Math.abs(z - centerChunkZ) > chunkRadius()) {
                 stale.add(key);
             }
         }
@@ -147,17 +164,17 @@ final class XrayClientState {
 
     private static void scanChunk(Minecraft minecraft, int chunkX, int chunkZ) {
         long key = chunkKey(chunkX, chunkZ);
-        if (!minecraft.world.isChunkGeneratedAt(chunkX, chunkZ)) {
+        Chunk chunk = minecraft.world.getChunkProvider().getLoadedChunk(chunkX, chunkZ);
+        if (chunk == null) {
             MATCHES_BY_CHUNK.remove(key);
             return;
         }
-        Chunk chunk = minecraft.world.getChunkFromChunkCoords(chunkX, chunkZ);
         List<BlockPos> matches = new ArrayList<BlockPos>();
         int minX = chunkX << 4;
         int minZ = chunkZ << 4;
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                for (int y = 0; y < 256; y++) {
+        for (int x = 0; x < 16 && matches.size() < MAX_RENDERED_BLOCKS; x++) {
+            for (int z = 0; z < 16 && matches.size() < MAX_RENDERED_BLOCKS; z++) {
+                for (int y = 0; y < 256 && matches.size() < MAX_RENDERED_BLOCKS; y++) {
                     IBlockState state = chunk.getBlockState(new BlockPos(minX + x, y, minZ + z));
                     if (SELECTED_BLOCK_COLORS.containsKey(state.getBlock())) {
                         BlockPos pos = new BlockPos(minX + x, y, minZ + z);
@@ -172,7 +189,7 @@ final class XrayClientState {
     }
 
     private static boolean withinRadius(Minecraft minecraft, BlockPos pos) {
-        return minecraft.player.getDistanceSqToCenter(pos) <= (long) SEARCH_RADIUS * SEARCH_RADIUS;
+        return minecraft.player.getDistanceSqToCenter(pos) <= (long) searchRadius * searchRadius;
     }
 
     @SubscribeEvent
@@ -196,12 +213,22 @@ final class XrayClientState {
         GlStateManager.glLineWidth(2.0F);
         int rendered = 0;
         try {
-            for (List<BlockPos> matches : MATCHES_BY_CHUNK.values()) {
+            for (Map.Entry<Long, List<BlockPos>> entry : MATCHES_BY_CHUNK.entrySet()) {
+                long key = entry.getKey().longValue();
+                Chunk chunk = minecraft.world.getChunkProvider().getLoadedChunk(
+                        (int) (key >> 32), (int) key);
+                if (chunk == null) {
+                    continue;
+                }
+                List<BlockPos> matches = entry.getValue();
                 for (BlockPos pos : matches) {
-                    if (rendered >= MAX_RENDERED_BLOCKS || !withinRadius(minecraft, pos)) {
+                    if (rendered >= MAX_RENDERED_BLOCKS) {
                         break;
                     }
-                    IBlockState state = minecraft.world.getBlockState(pos);
+                    if (!withinRadius(minecraft, pos)) {
+                        continue;
+                    }
+                    IBlockState state = chunk.getBlockState(pos);
                     Integer color = SELECTED_BLOCK_COLORS.get(state.getBlock());
                     if (color == null) {
                         continue;
@@ -248,10 +275,15 @@ final class XrayClientState {
         return ((long) chunkX << 32) ^ (chunkZ & 0xffffffffL);
     }
 
-    private static List<BlockPos> createChunkOffsets() {
+    private static int chunkRadius() {
+        return (searchRadius + 15) >> 4;
+    }
+
+    private static List<BlockPos> createChunkOffsets(int radius) {
         List<BlockPos> offsets = new ArrayList<BlockPos>();
-        for (int x = -CHUNK_RADIUS; x <= CHUNK_RADIUS; x++) {
-            for (int z = -CHUNK_RADIUS; z <= CHUNK_RADIUS; z++) {
+        int chunks = (radius + 15) >> 4;
+        for (int x = -chunks; x <= chunks; x++) {
+            for (int z = -chunks; z <= chunks; z++) {
                 offsets.add(new BlockPos(x, 0, z));
             }
         }
@@ -279,7 +311,22 @@ final class XrayClientState {
         File file = selectionFile();
         if (file.isFile()) {
             try (Reader reader = new java.io.FileReader(file)) {
-                JsonArray values = new JsonParser().parse(reader).getAsJsonArray();
+                JsonElement root = new JsonParser().parse(reader);
+                JsonArray values;
+                if (root.isJsonObject()) {
+                    JsonObject settings = root.getAsJsonObject();
+                    JsonElement radius = settings.get("searchRadius");
+                    if (radius != null && radius.isJsonPrimitive() && radius.getAsJsonPrimitive().isNumber()) {
+                        try {
+                            setSearchRadius(radius.getAsBigDecimal().intValueExact());
+                        } catch (ArithmeticException | NumberFormatException ignored) {
+                            // Keep the default range and still load the selected blocks.
+                        }
+                    }
+                    values = settings.getAsJsonArray("selection");
+                } else {
+                    values = root.getAsJsonArray();
+                }
                 for (JsonElement element : values) {
                     if (entries.size() >= SLOT_COUNT) {
                         break;
@@ -287,7 +334,8 @@ final class XrayClientState {
                     JsonObject value = element.getAsJsonObject();
                     ResourceLocation id = value.has("item") ? new ResourceLocation(value.get("item").getAsString()) : null;
                     Item item = id == null ? null : Item.REGISTRY.getObject(id);
-                    ItemStack stack = item == null ? ItemStack.EMPTY : new ItemStack(item);
+                    int meta = value.has("meta") ? value.get("meta").getAsInt() : 0;
+                    ItemStack stack = item == null ? ItemStack.EMPTY : new ItemStack(item, 1, meta);
                     int color = value.has("color") ? value.get("color").getAsInt() : defaultColor(entries.size());
                     entries.add(new Selection(stack, color));
                 }
@@ -301,7 +349,7 @@ final class XrayClientState {
             Selection entry = index < entries.size() ? entries.get(index)
                     : new Selection(ItemStack.EMPTY, defaultColor(index));
             Block block = blockForStack(entry.stack());
-            boolean valid = OreFamily.key(block) != null;
+            boolean valid = block != null;
             Selection normalized = new Selection(valid ? entry.stack() : ItemStack.EMPTY, entry.color());
             SELECTION.add(normalized);
             if (valid) {
@@ -322,12 +370,16 @@ final class XrayClientState {
                 JsonObject value = new JsonObject();
                 if (!entry.stack().isEmpty() && entry.stack().getItem().getRegistryName() != null) {
                     value.addProperty("item", entry.stack().getItem().getRegistryName().toString());
+                    value.addProperty("meta", entry.stack().getMetadata());
                 }
                 value.addProperty("color", entry.color());
                 values.add(value);
             }
+            JsonObject settings = new JsonObject();
+            settings.addProperty("searchRadius", searchRadius);
+            settings.add("selection", values);
             try (Writer writer = new java.io.FileWriter(file)) {
-                new GsonBuilder().setPrettyPrinting().create().toJson(values, writer);
+                new GsonBuilder().setPrettyPrinting().create().toJson(settings, writer);
             }
         } catch (Exception exception) {
             VeinMinerPlus.LOGGER.warn("Could not save x-ray selections to {}", file, exception);

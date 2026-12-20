@@ -6,11 +6,14 @@ import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 import com.electronwill.nightconfig.core.CommentedConfig;
 import com.electronwill.nightconfig.toml.TomlParser;
@@ -40,16 +43,22 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.ReloadableServerRegistries;
+import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerPlayerGameMode;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.tags.TagKey;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.flag.FeatureFlags;
+import net.minecraft.world.food.FoodData;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
@@ -57,11 +66,15 @@ import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.ModList;
@@ -70,24 +83,27 @@ import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.fml.loading.LoadingModList;
 import net.neoforged.neoforge.common.util.TriState;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.common.NeoForgeMod;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.TagsUpdatedEvent;
 import net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerDestroyItemEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.fluids.FluidType;
+import net.neoforged.neoforge.items.ItemStackHandler;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforgespi.language.IModInfo;
 
 public final class CompatibilityCheck {
     public static void main(String[] arguments) throws Exception {
         checkOptionalClasses();
-        checkPackets();
         LoadingModList.of(List.of(), List.of(), List.of(), List.of(), Map.of());
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        checkPackets();
         loadConfig();
-        checkDebugCommands();
+        checkConfigPersistence();
         checkAePickupIsolation();
         checkDropCounts();
         checkDropDelivery();
@@ -95,6 +111,7 @@ public final class CompatibilityCheck {
         checkBlastTargets();
         checkBlastJob();
         checkRegionLifecycle();
+        checkXraySelection();
         checkBlacklist();
         checkBlacklistCache();
         System.out.println("Compatibility checks passed: optional AE class loading, key/config packet round trips,"
@@ -104,6 +121,28 @@ public final class CompatibilityCheck {
                 + " region packet round trips and pending-selection cleanup,"
                 + " all-mode blacklist priority, wildcard rules, live tag updates"
                 + " and cache invalidation.");
+    }
+
+    private static void checkXraySelection() throws Exception {
+        var stone = new ItemStack(Blocks.STONE);
+        var diamond = new ItemStack(Items.DIAMOND);
+        require(XrayClientState.canAccept(stone) && XrayClientState.canAccept(new ItemStack(Blocks.DIAMOND_ORE))
+                        && !XrayClientState.canAccept(diamond) && !XrayClientState.canAccept(ItemStack.EMPTY),
+                "X-ray selection must accept ordinary blocks and ores but reject loose items and empty slots");
+        Path file = FMLPaths.CONFIGDIR.get().resolve("veinminerplus-xray.json");
+        try {
+            XrayClientState.setSelection(List.of(new XrayClientState.Selection(stone, 0x123456),
+                    new XrayClientState.Selection(diamond, 0xABCDEF)), 64);
+            Field loaded = XrayClientState.class.getDeclaredField("selectionLoaded");
+            loaded.setAccessible(true);
+            loaded.setBoolean(null, false);
+            var slots = XrayClientState.selection();
+            require(slots.get(0).stack().is(Items.STONE) && slots.get(0).color() == 0x123456
+                            && slots.get(1).stack().isEmpty() && XrayClientState.searchRadius() == 64,
+                    "Reloading the block selection lost an ordinary block, its color or the range");
+        } finally {
+            Files.deleteIfExists(file);
+        }
     }
 
     private static void checkOptionalClasses() throws Exception {
@@ -117,7 +156,7 @@ public final class CompatibilityCheck {
         Class.forName("com.extrarawstyle.veinminerplus.mixin.ItemEntityMergeMixin", true, loader);
     }
 
-    private static void checkPackets() {
+    private static void checkPackets() throws ReflectiveOperationException {
         for (boolean held : List.of(false, true)) {
             for (boolean bypass : List.of(false, true)) {
                 roundTrip(NetworkHandler.KeyStatePayload.STREAM_CODEC,
@@ -140,8 +179,31 @@ public final class CompatibilityCheck {
         for (int action : List.of(RegionAction.START, RegionAction.PAUSE, RegionAction.CLEAR)) {
             for (boolean autoSkip : List.of(false, true)) {
                 roundTrip(NetworkHandler.RegionControlPayload.STREAM_CODEC,
-                        new NetworkHandler.RegionControlPayload(action, autoSkip));
+                        new NetworkHandler.RegionControlPayload(action, autoSkip, action == RegionAction.START ? 35 : -1,
+                                ItemStack.EMPTY));
             }
+        }
+        var saved = new ItemStack(Blocks.DIRT);
+        saved.set(DataComponents.CUSTOM_NAME, Component.literal("Garden"));
+        // Standalone checks skip NeoForgeRegistriesSetup's ModifyRegistriesEvent.
+        var sync = Class.forName("net.neoforged.neoforge.registries.BaseMappedRegistry")
+                .getDeclaredMethod("setSync", boolean.class);
+        sync.setAccessible(true);
+        sync.invoke(BuiltInRegistries.ITEM, true);
+        sync.invoke(BuiltInRegistries.DATA_COMPONENT_TYPE, true);
+        var registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        var request = new RegistryFriendlyByteBuf(Unpooled.buffer(), registries);
+        try {
+            var codec = NetworkHandler.RegionControlPayload.STREAM_CODEC;
+            codec.encode(request, new NetworkHandler.RegionControlPayload(RegionAction.START, true,
+                    Replacement.BACKPACK, saved));
+            var decoded = codec.decode(request);
+            require(decoded.action() == RegionAction.START && decoded.autoSkip()
+                            && decoded.targetSlot() == Replacement.BACKPACK && request.readableBytes() == 0
+                            && ItemStack.isSameItemSameComponents(decoded.savedTarget(), saved),
+                    "Lost saved backpack target or components in transit");
+        } finally {
+            request.release();
         }
         for (RegionPhase phase : RegionPhase.values()) {
             roundTrip(NetworkHandler.RegionStatusPayload.STREAM_CODEC,
@@ -177,12 +239,12 @@ public final class CompatibilityCheck {
     }
 
     private static NetworkHandler.ConfigUpdatePayload update(String whitelist, String blacklist) {
-        return new NetworkHandler.ConfigUpdatePayload(1024, 32, 32767, 64, 48, 8, 15,
+        return new NetworkHandler.ConfigUpdatePayload(1024, 32, Integer.MAX_VALUE, 64, 511, 233, 48, 8, 15,
                 true, true, false, true, ChainMode.BLAST_ORES.id(), whitelist, blacklist);
     }
 
     private static NetworkHandler.ConfigSnapshotPayload snapshot(String whitelist, String blacklist) {
-        return new NetworkHandler.ConfigSnapshotPayload(1024, 32, 32767, 64, 48, 8, 15,
+        return new NetworkHandler.ConfigSnapshotPayload(1024, 32, Integer.MAX_VALUE, 64, 511, 233, 48, 8, 15,
                 true, true, false, true, ChainMode.BLAST_ORES.id(), whitelist, blacklist);
     }
 
@@ -210,7 +272,40 @@ public final class CompatibilityCheck {
         Config.SPEC.acceptConfig((IConfigSpec.ILoadedConfig) constructor.newInstance(values, null, null));
     }
 
-    private static void checkDebugCommands() throws Exception {
+    private static void checkClientPersistence(Path file, ModConfig client, java.lang.reflect.Constructor<?> loaded)
+            throws Exception {
+        try {
+            CommentedConfig values = new TomlParser().parse("customStartupAnimation = false\n");
+            ClientConfig.SPEC.correct(values);
+            ClientConfig.SPEC.acceptConfig((IConfigSpec.ILoadedConfig) loaded.newInstance(values, file, client));
+            require(!ClientConfig.GAMMA_OVERRIDE.getAsBoolean(), "Gamma override must default to off");
+            var registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+            var player = testPlayer();
+            var block = new ItemStack(Blocks.GLASS, 8);
+            block.set(DataComponents.CUSTOM_NAME, Component.literal("Window"));
+            player.getInventory().setItem(9, block);
+            ClientConfig.rememberReplacement(Replacement.target(player, 9), registries);
+            player.getInventory().setItem(9, new ItemStack(Blocks.GLASS));
+            for (boolean enabled : List.of(true, false)) {
+                require(ClientConfig.toggleGammaOverride() == enabled, "Unexpected gamma override state");
+                try (var reader = Files.newBufferedReader(file)) {
+                    CommentedConfig saved = new TomlParser().parse(reader);
+                    ClientConfig.SPEC.acceptConfig((IConfigSpec.ILoadedConfig) loaded.newInstance(saved, file, client));
+                    require(ClientConfig.GAMMA_OVERRIDE.getAsBoolean() == enabled, "Gamma override did not survive reload");
+                    require(!ClientConfig.CUSTOM_STARTUP_ANIMATION.getAsBoolean(), "Startup setting changed");
+                }
+            }
+            ItemStack target = ClientConfig.lastReplacement(registries);
+            require(Replacement.findSlot(player, target) == -1, "Reused old slot with different components");
+            player.getInventory().setItem(26, block.copyWithCount(3));
+            require(Replacement.findSlot(player, target) == 26, "Lost replacement after reload and restock");
+        } finally {
+            ClientConfig.SPEC.acceptConfig(null);
+            Files.deleteIfExists(file);
+        }
+    }
+
+    private static void checkConfigPersistence() throws Exception {
         var modInfo = (IModInfo) Proxy.newProxyInstance(CompatibilityCheck.class.getClassLoader(),
                 new Class<?>[] { IModInfo.class }, (proxy, method, args) ->
                         "getModId".equals(method.getName()) ? "veinminerplus" : null);
@@ -230,6 +325,9 @@ public final class CompatibilityCheck {
         loadedConstructor.setAccessible(true);
         Path directory = Path.of("debug-command-check").toAbsolutePath();
         FMLPaths.loadAbsolutePaths(directory);
+        var client = configConstructor.newInstance(ModConfig.Type.CLIENT, ClientConfig.SPEC, container,
+                "veinminerplus-client.toml", new ReentrantLock());
+        checkClientPersistence(directory.resolve("config/veinminerplus-client.toml"), client, loadedConstructor);
         Path path = directory.resolve("config/veinminerplus-common.toml");
         try {
             CommentedConfig values = CommentedConfig.inMemory();
@@ -258,6 +356,8 @@ public final class CompatibilityCheck {
                     Config.SPEC.acceptConfig((IConfigSpec.ILoadedConfig) loadedConstructor.newInstance(
                             saved, path, modConfig));
                     require(Config.DEBUG_LOGGING.getAsBoolean() == enabled, "Debug state did not survive config reload");
+                    require(Config.MAX_BLAST_BLOCKS.getAsInt() == Config.DEFAULT_MAX_BLAST_BLOCKS,
+                            "Default blast limit did not survive config reload");
                 }
             }
             for (String invalid : List.of("veinminerplus debug", "veinminerplus debug yes",
@@ -444,6 +544,7 @@ public final class CompatibilityCheck {
             require(level.itemCount == 56 && (boolean) empty.invoke(drops),
                     "A blocking block pause retained its earned items");
 
+            checkRegionToolChange(job, player, tickJob);
             add.invoke(drops, new ItemStack(Items.IRON_INGOT, 2));
             pending.put(player.getUUID(), drops);
             player.testLevel = allocateWithoutConstructor(DropTestLevel.class);
@@ -455,6 +556,7 @@ public final class CompatibilityCheck {
             require(destination.itemCount == 2 && (boolean) empty.invoke(drops)
                             && count.getLong(drops) == 58 && !jobs.containsKey(player.getUUID()),
                     "Changing dimensions discarded buffered drops or retained the old job");
+            checkReplacement(destination, player);
         } finally {
             pending.remove(player.getUUID(), drops);
             jobs.remove(player.getUUID(), job);
@@ -464,8 +566,100 @@ public final class CompatibilityCheck {
         }
     }
 
+    private static void checkRegionToolChange(Object job, DropTestPlayer player, Method tick) throws Exception {
+        var chunk = allocateWithoutConstructor(RegionTestChunk.class);
+        setField(job, "loadedChunks", new HashMap<>(Map.of(0L, chunk)));
+        setField(job, "skipped", new HashSet<>());
+        setField(job, "totalLimit", 2);
+        setField(job, "regionVolume", 2);
+        setField(job, "regionSizeX", 2);
+        setField(job, "regionSizeZ", 1);
+        setField(job, "regionMax", new BlockPos(1, 0, 0));
+        setField(job, "pausedPos", null);
+        setField(job, "paused", false);
+        Field gameMode = ServerPlayer.class.getDeclaredField("gameMode");
+        gameMode.setAccessible(true);
+        var mined = new ArrayDeque<BlockPos>();
+        gameMode.set(player, new ServerPlayerGameMode(player) {
+            @Override
+            public boolean destroyBlock(BlockPos pos) {
+                return mined.add(pos);
+            }
+        });
+
+        tick.invoke(job);
+        ChainEvents.stopAutomaticBlast(player);
+        player.canHarvest = true;
+        for (int i = 0; i < 29; i++) tick.invoke(job);
+        require(mined.isEmpty(), "Region advanced before the tool switch delay elapsed");
+        tick.invoke(job);
+        require(BlockPos.ZERO.equals(mined.poll()), "Wheel switch did not retry the original block on tick 30");
+        ChainEvents.stopAutomaticBlast(player);
+        tick.invoke(job);
+        require(mined.isEmpty(), "Wheel did not pause the region after the tool switch window");
+    }
+
+    private static final class RegionTestChunk extends LevelChunk {
+        private RegionTestChunk() {
+            super(null, null);
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return Blocks.STONE.defaultBlockState();
+        }
+    }
+
+    private static void checkReplacement(DropTestLevel level, DropTestPlayer player) throws Exception {
+        Replacement materials = new Replacement();
+        Field inventory = Player.class.getDeclaredField("inventory");
+        inventory.setAccessible(true);
+        inventory.set(player, new Inventory(player));
+        Field abilities = Player.class.getDeclaredField("abilities");
+        abilities.setAccessible(true);
+        abilities.set(player, new Abilities());
+        level.serverForPlacement = allocateWithoutConstructor(PlacementServer.class);
+        level.capturedBlockSnapshots = new java.util.ArrayList<>();
+        level.placed = Blocks.AIR.defaultBlockState();
+        var pickaxe = new ItemStack(Items.DIAMOND_PICKAXE);
+        player.getInventory().setItem(0, pickaxe);
+        player.getInventory().setItem(9, new ItemStack(Blocks.DIRT));
+        var target = Replacement.target(player, 9);
+        var destroyed = new java.util.ArrayList<PlayerDestroyItemEvent>();
+        Consumer<PlayerDestroyItemEvent> onDestroy = destroyed::add;
+        NeoForge.EVENT_BUS.addListener(PlayerDestroyItemEvent.class, onDestroy);
+        NeoForge.EVENT_BUS.start();
+        try {
+            require(materials.place(level, player, BlockPos.ZERO, target) && level.placed.is(Blocks.DIRT)
+                            && player.getInventory().getItem(9).isEmpty() && player.getMainHandItem() == pickaxe
+                            && destroyed.isEmpty(), "Backpack dirt depleted the held tool or triggered restocking");
+            var bag = new ItemStackHandler(2);
+            var named = target.copy();
+            named.set(DataComponents.CUSTOM_NAME, Component.literal("Garden"));
+            bag.setStackInSlot(0, named);
+            bag.setStackInSlot(1, target.copy());
+            var material = BackpackMaterial.find(bag, target);
+            require(material != null && !material.use(player, target, () -> false)
+                            && bag.getStackInSlot(1).getCount() == 1, "Failed placement lost backpack material");
+            require(material.use(player, target, () -> true) && bag.getStackInSlot(1).isEmpty()
+                            && BackpackMaterial.find(bag, target) == null && bag.getStackInSlot(0) == named,
+                    "Backpack used dirt with different components");
+        } finally {
+            NeoForge.EVENT_BUS.unregister(onDestroy);
+        }
+    }
+
+    private static final class PlacementServer extends DedicatedServer {
+        private PlacementServer() { super(null, null, null, null, null, null, null, null); }
+        @Override public ReloadableServerRegistries.Holder reloadableRegistries() {
+            return new ReloadableServerRegistries.Holder(RegistryAccess.EMPTY);
+        }
+    }
+
     private static final class DropTestLevel extends ServerLevel {
         private GameRules rules;
+        private PlacementServer serverForPlacement;
+        private BlockState placed;
         private UUID owner;
         private int entities;
         private int itemCount;
@@ -474,6 +668,37 @@ public final class CompatibilityCheck {
         private DropTestLevel() {
             super(null, null, null, null, null, null, null, false, 0L, List.of(), false, null);
         }
+
+        @Override
+        public boolean isInWorldBounds(BlockPos pos) {
+            return true;
+        }
+
+        @Override
+        public boolean mayInteract(Player player, BlockPos pos) {
+            return true;
+        }
+
+        @Override
+        public BlockEntity getBlockEntity(BlockPos pos) {
+            return null;
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return placed == null ? Blocks.STONE.defaultBlockState() : placed;
+        }
+
+        @Override public PlacementServer getServer() { return serverForPlacement; }
+        @Override public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() { return FeatureFlags.VANILLA_SET; }
+        @Override public boolean isUnobstructed(BlockState state, BlockPos pos, CollisionContext context) { return true; }
+        @Override public boolean setBlock(BlockPos pos, BlockState state, int flags) {
+            placed = state;
+            return true;
+        }
+        @Override public void gameEvent(Holder<GameEvent> event, Vec3 pos, GameEvent.Context context) {}
+        @Override public void playSound(Player player, BlockPos pos, net.minecraft.sounds.SoundEvent sound,
+                net.minecraft.sounds.SoundSource source, float volume, float pitch) {}
 
         @Override
         public GameRules getGameRules() {
@@ -508,14 +733,29 @@ public final class CompatibilityCheck {
 
     private static final class DropTestPlayer extends ServerPlayer {
         private ServerLevel testLevel;
+        private boolean canHarvest;
 
         private DropTestPlayer() {
             super(null, null, null, null);
         }
 
+        @Override public boolean isCreative() { return false; }
+        @Override public boolean isDescending() { return false; }
+        @Override public void awardStat(net.minecraft.stats.Stat<?> stat, int count) {}
+
         @Override
         public ServerLevel serverLevel() {
             return testLevel;
+        }
+
+        @Override
+        public boolean hasCorrectToolForDrops(BlockState state) {
+            return canHarvest;
+        }
+
+        @Override
+        public FoodData getFoodData() {
+            return new FoodData();
         }
 
         @Override

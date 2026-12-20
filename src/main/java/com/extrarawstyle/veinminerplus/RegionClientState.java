@@ -120,7 +120,7 @@ final class RegionClientState {
         Minecraft minecraft = Minecraft.getInstance();
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL
                 || minecraft.level == null || minecraft.player == null
-                || VeinMinerPlusClient.clientMode != ChainMode.REGION) {
+                || !VeinMinerPlusClient.clientMode.isRegion()) {
             return;
         }
         if (firstCorner == null && activeMin == null) {

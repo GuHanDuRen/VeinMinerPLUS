@@ -36,6 +36,16 @@ final class AeStorageCompat {
         }
     }
 
+    static IItemHandler getBaubles(EntityPlayer player) {
+        try {
+            Method method = Class.forName("baubles.api.BaublesApi")
+                    .getMethod("getBaublesHandler", EntityPlayer.class);
+            return (IItemHandler) method.invoke(null, player);
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            return null;
+        }
+    }
+
     // Keep AE classes behind the mod check so AE remains optional.
     private static final class Ae2 {
         private static final appeng.api.definitions.IItemDefinition MAGNET = findMagnetDefinition();
@@ -64,16 +74,6 @@ final class AeStorageCompat {
                 Method method = appeng.api.definitions.IMaterials.class.getMethod("cardMagnet");
                 return (appeng.api.definitions.IItemDefinition) method.invoke(
                         appeng.api.AEApi.instance().definitions().materials());
-            } catch (ReflectiveOperationException ignored) {
-                return null;
-            }
-        }
-
-        private static IItemHandler getBaubles(EntityPlayer player) {
-            try {
-                Method method = Class.forName("baubles.api.BaublesApi")
-                        .getMethod("getBaublesHandler", EntityPlayer.class);
-                return (IItemHandler) method.invoke(null, player);
             } catch (ReflectiveOperationException ignored) {
                 return null;
             }

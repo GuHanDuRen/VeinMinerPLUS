@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
@@ -21,13 +22,16 @@ public final class XraySelectionScreen extends Screen {
     private static final int SLOT_COUNT = XrayClientState.SLOT_COUNT;
     private static final int PANEL_WIDTH = 176;
     private static final int CHEST_AREA_HEIGHT = 35;
-    private static final int PANEL_HEIGHT = 68;
-    private static final int BUTTON_TOP = 42;
+    private static final int PANEL_HEIGHT = 92;
+    private static final int RANGE_TOP = 42;
+    private static final int BUTTON_TOP = 66;
     private static final int BUTTON_WIDTH = 78;
+    private static final int RANGE_SPAN = XrayClientState.MAX_SEARCH_RADIUS - XrayClientState.MIN_SEARCH_RADIUS;
     private static final ResourceLocation GENERIC_CHEST_TEXTURE = ResourceLocation
             .withDefaultNamespace("textures/gui/container/generic_54.png");
 
     private final List<XrayClientState.Selection> selected = new ArrayList<>();
+    private int searchRadius;
     private int left;
     private int top;
     private XrayClientState.Selection dragged;
@@ -36,6 +40,7 @@ public final class XraySelectionScreen extends Screen {
     public XraySelectionScreen() {
         super(Component.translatable("screen.veinminerplus.xray.title"));
         selected.addAll(XrayClientState.selection());
+        searchRadius = XrayClientState.searchRadius();
     }
 
     @Override
@@ -50,6 +55,7 @@ public final class XraySelectionScreen extends Screen {
         left = (this.width - PANEL_WIDTH) / 2;
         top = (this.height - PANEL_HEIGHT) / 2;
         clearWidgets();
+        addRenderableWidget(new RangeSlider(left + 7, top + RANGE_TOP));
         addRenderableWidget(Button.builder(Component.translatable("screen.veinminerplus.xray.clear"), button -> clearSelected())
                 .bounds(left + 7, top + BUTTON_TOP, BUTTON_WIDTH, 20).build());
         addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, button -> finish())
@@ -68,7 +74,7 @@ public final class XraySelectionScreen extends Screen {
 
     @Override
     public void onClose() {
-        XrayClientState.setSelection(selected);
+        XrayClientState.setSelection(selected, searchRadius);
         if (minecraft != null) {
             minecraft.setScreen(null);
         }
@@ -166,10 +172,11 @@ public final class XraySelectionScreen extends Screen {
         renderBackground(graphics, mouseX, mouseY, partialTick);
         graphics.fill(0, 0, width, height, 0x50000000);
         graphics.blit(GENERIC_CHEST_TEXTURE, left, top, 0.0F, 0.0F, PANEL_WIDTH, CHEST_AREA_HEIGHT, 256, 256);
-        graphics.blit(GENERIC_CHEST_TEXTURE, left, top + CHEST_AREA_HEIGHT, 0.0F, 126.0F, PANEL_WIDTH, 13, 256, 256);
-        graphics.blit(GENERIC_CHEST_TEXTURE, left, top + 48, 0.0F, 126.0F, PANEL_WIDTH, 13, 256, 256);
-        graphics.blit(GENERIC_CHEST_TEXTURE, left, top + 61, 0.0F, 126.0F, PANEL_WIDTH, 4, 256, 256);
-        graphics.blit(GENERIC_CHEST_TEXTURE, left, top + 65, 0.0F, 219.0F, PANEL_WIDTH, 3, 256, 256);
+        for (int y = CHEST_AREA_HEIGHT; y < PANEL_HEIGHT - 3; y += 13) {
+            graphics.blit(GENERIC_CHEST_TEXTURE, left, top + y, 0.0F, 126.0F,
+                    PANEL_WIDTH, Math.min(13, PANEL_HEIGHT - 3 - y), 256, 256);
+        }
+        graphics.blit(GENERIC_CHEST_TEXTURE, left, top + PANEL_HEIGHT - 3, 0.0F, 219.0F, PANEL_WIDTH, 3, 256, 256);
         graphics.drawString(font, title, left + 8, top + 6, 0xFF404040, false);
 
         for (int index = 0; index < SLOT_COUNT; index++) {
@@ -201,6 +208,24 @@ public final class XraySelectionScreen extends Screen {
                 graphics.renderComponentTooltip(font, tooltip, mouseX, mouseY);
                 return;
             }
+        }
+    }
+
+    private final class RangeSlider extends AbstractSliderButton {
+        RangeSlider(int x, int y) {
+            super(x, y, PANEL_WIDTH - 14, 20, Component.empty(),
+                    (searchRadius - XrayClientState.MIN_SEARCH_RADIUS) / (double) RANGE_SPAN);
+            updateMessage();
+        }
+
+        @Override
+        protected void updateMessage() {
+            setMessage(Component.translatable("screen.veinminerplus.xray.range", searchRadius));
+        }
+
+        @Override
+        protected void applyValue() {
+            searchRadius = XrayClientState.MIN_SEARCH_RADIUS + (int) Math.round(value * RANGE_SPAN);
         }
     }
 }

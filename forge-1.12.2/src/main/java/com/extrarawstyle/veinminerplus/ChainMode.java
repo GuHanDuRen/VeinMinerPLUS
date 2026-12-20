@@ -11,7 +11,8 @@ public enum ChainMode {
     BLAST_ANY("chain.veinminerplus.blast_any", 5),
     BLAST_LOGS("chain.veinminerplus.blast_logs", 6),
     XRAY("chain.veinminerplus.xray", 9),
-    REGION("chain.veinminerplus.region", 10);
+    REGION("chain.veinminerplus.region", 10),
+    REPLACE("chain.veinminerplus.replace", 11);
 
     private final String translationKey;
     private final int id;
@@ -69,6 +70,6 @@ public enum ChainMode {
     }
 
     public boolean isRegion() {
-        return this == REGION;
+        return this == REGION || this == REPLACE;
     }
 }

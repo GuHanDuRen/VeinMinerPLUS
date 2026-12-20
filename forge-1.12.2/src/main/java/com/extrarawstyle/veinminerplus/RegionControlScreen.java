@@ -7,6 +7,7 @@ import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.GuiTextField;
 import net.minecraft.client.resources.I18n;
+import net.minecraft.item.ItemStack;
 import net.minecraft.util.math.BlockPos;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
@@ -46,6 +47,9 @@ public final class RegionControlScreen extends GuiScreen {
     private GuiButton pauseButton;
     private GuiButton clearButton;
     private GuiButton applyButton;
+    private GuiButton targetButton;
+    private ItemStack target = ItemStack.EMPTY;
+    private boolean hasBackpack;
 
     private int left;
     private int top;
@@ -101,19 +105,22 @@ public final class RegionControlScreen extends GuiScreen {
         }
 
         buttonList.clear();
-        startPauseButton = new GuiButton(0, rightColumnX, contentTop + 11, columnWidth, BUTTON_HEIGHT,
+        boolean replace = VeinMinerPlusClient.clientMode == ChainMode.REPLACE;
+        int actionY = contentTop + 11;
+        int step = BUTTON_HEIGHT + (replace ? 2 : 4);
+        startPauseButton = new GuiButton(0, rightColumnX, actionY, columnWidth, BUTTON_HEIGHT,
                 startLabel(phase, "pause"));
         buttonList.add(startPauseButton);
 
-        startSkipButton = new GuiButton(1, rightColumnX, contentTop + 11 + 24, columnWidth, BUTTON_HEIGHT,
+        startSkipButton = new GuiButton(1, rightColumnX, actionY + step, columnWidth, BUTTON_HEIGHT,
                 startLabel(phase, "skip"));
         buttonList.add(startSkipButton);
 
-        pauseButton = new GuiButton(2, rightColumnX, contentTop + 11 + 48, columnWidth, BUTTON_HEIGHT,
+        pauseButton = new GuiButton(2, rightColumnX, actionY + 2 * step, columnWidth, BUTTON_HEIGHT,
                 I18n.format("screen.veinminerplus.region.pause"));
         buttonList.add(pauseButton);
 
-        clearButton = new GuiButton(3, rightColumnX, contentTop + 11 + 72, columnWidth, BUTTON_HEIGHT,
+        clearButton = new GuiButton(3, rightColumnX, actionY + 3 * step, columnWidth, BUTTON_HEIGHT,
                 I18n.format("screen.veinminerplus.region.clear"));
         buttonList.add(clearButton);
 
@@ -121,6 +128,12 @@ public final class RegionControlScreen extends GuiScreen {
                 I18n.format("screen.veinminerplus.region.apply"));
         buttonList.add(applyButton);
 
+        if (replace) {
+            hasBackpack = BackpackMaterial.hasBackpack(mc.player);
+            target = VeinMinerPlusClient.clientConfig.lastReplacement();
+            targetButton = new GuiButton(5, rightColumnX, actionY + 4 * step, columnWidth, BUTTON_HEIGHT, "");
+            buttonList.add(targetButton);
+        }
         buttonList.add(new GuiButton(11, leftColumnX, contentTop + 122,
                 panelWidth - PANEL_MARGIN * 2, BUTTON_HEIGHT, I18n.format("gui.done")));
 
@@ -145,14 +158,30 @@ public final class RegionControlScreen extends GuiScreen {
         case 4:
             applyCoordinates();
             break;
+        case 5:
+            mc.displayGuiScreen(new ReplacementPicker(this, this::selectTarget));
+            break;
         default:
             mc.displayGuiScreen(null);
             break;
         }
     }
 
+    private void selectTarget(int slot) {
+        VeinMinerPlusClient.clientConfig.rememberReplacement(Replacement.target(mc.player, slot));
+    }
+
     private void sendControl(int action, boolean autoSkip) {
-        NetworkHandler.sendRegionControl(action, autoSkip);
+        int targetSlot = -1;
+        if (targetButton != null && action == RegionAction.START && RegionClientState.phase() != RegionPhase.PAUSED) {
+            targetSlot = Replacement.findSlot(mc.player, target);
+            if (targetSlot < 0) {
+                if (!hasBackpack || target.isEmpty()) return;
+                targetSlot = Replacement.BACKPACK;
+            }
+        }
+        NetworkHandler.sendRegionControl(action, autoSkip, targetSlot,
+                targetSlot == Replacement.BACKPACK ? target : ItemStack.EMPTY);
         if (action == RegionAction.CLEAR) {
             RegionClientState.clear();
         }
@@ -249,6 +278,10 @@ public final class RegionControlScreen extends GuiScreen {
     }
 
     private void drawStatus(RegionPhase phase) {
+        if (targetButton != null) {
+            drawCenteredString(fontRenderer, I18n.format("screen.veinminerplus.replace.title"),
+                    width / 2, top + 9, 0xFFFFFFFF);
+        }
         int y = top + 24;
         for (String line : fontRenderer.listFormattedStringToWidth(statusText(phase),
                 panelWidth - PANEL_MARGIN * 2)) {
@@ -288,6 +321,16 @@ public final class RegionControlScreen extends GuiScreen {
         boolean canStart = phase == RegionPhase.CONFIRMED || phase == RegionPhase.PAUSED;
 
         startPauseButton.displayString = startLabel(phase, "pause");
+        if (targetButton != null) {
+            boolean available = !target.isEmpty() && (hasBackpack || Replacement.findSlot(mc.player, target) >= 0);
+            targetButton.enabled = phase == RegionPhase.CONFIRMED || phase == RegionPhase.NONE;
+            String label = !targetButton.enabled ? I18n.format("screen.veinminerplus.replace.locked")
+                    : target.isEmpty() ? I18n.format("screen.veinminerplus.replace.choose")
+                    : available ? target.getDisplayName()
+                    : I18n.format("screen.veinminerplus.replace.missing", target.getDisplayName());
+            targetButton.displayString = fontRenderer.trimStringToWidth(label, columnWidth - 8);
+            canStart &= phase == RegionPhase.PAUSED || available;
+        }
         startPauseButton.enabled = canStart;
         startSkipButton.displayString = startLabel(phase, "skip");
         startSkipButton.enabled = canStart;

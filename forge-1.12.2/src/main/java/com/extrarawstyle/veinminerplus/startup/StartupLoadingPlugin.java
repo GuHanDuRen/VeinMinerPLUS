@@ -28,8 +28,9 @@ public final class StartupLoadingPlugin implements IFMLLoadingPlugin {
                 enabled = false;
             }
         }
-        return enabled ? new String[] { "com.extrarawstyle.veinminerplus.startup.StartupTransformer" }
-                : new String[0];
+        String nightVision = "com.extrarawstyle.veinminerplus.startup.ShaderNightVisionTransformer";
+        return enabled ? new String[] { "com.extrarawstyle.veinminerplus.startup.StartupTransformer", nightVision }
+                : new String[] { nightVision };
     }
 
     @Override

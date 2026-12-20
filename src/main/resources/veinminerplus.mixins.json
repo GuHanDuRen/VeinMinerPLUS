@@ -7,6 +7,10 @@
     "Ae2MagnetPickupMixin",
     "ItemEntityMergeMixin"
   ],
+  "client": [
+    "LightTextureMixin",
+    "ShaderNightVisionMixin"
+  ],
   "injectors": {
     "defaultRequire": 0
   }

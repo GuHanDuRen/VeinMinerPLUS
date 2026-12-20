@@ -14,18 +14,21 @@ import net.minecraft.block.state.IBlockState;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.RayTraceResult;
+import net.minecraftforge.fml.client.config.GuiSlider;
 
-/** Compact vanilla-style nine-slot ore selector for Forge 1.12.2. */
+/** Compact vanilla-style nine-slot block selector for Forge 1.12.2. */
 public final class XraySelectionScreen extends GuiScreen {
     private static final int SLOT_SIZE = 18;
     private static final int PANEL_WIDTH = 176;
-    private static final int PANEL_HEIGHT = 68;
-    private static final int BUTTON_TOP = 42;
+    private static final int PANEL_HEIGHT = 90;
+    private static final int RANGE_TOP = 38;
+    private static final int BUTTON_TOP = 64;
     private static final int BUTTON_WIDTH = 78;
     private static final ResourceLocation CHEST_TEXTURE = new ResourceLocation(
             "textures/gui/container/generic_54.png");
 
     private final List<XrayClientState.Selection> selected = new ArrayList<XrayClientState.Selection>();
+    private int searchRadius;
     private int left;
     private int top;
     private XrayClientState.Selection dragged;
@@ -33,6 +36,7 @@ public final class XraySelectionScreen extends GuiScreen {
 
     public XraySelectionScreen() {
         selected.addAll(XrayClientState.selection());
+        searchRadius = XrayClientState.searchRadius();
     }
 
     @Override
@@ -40,6 +44,14 @@ public final class XraySelectionScreen extends GuiScreen {
         left = (width - PANEL_WIDTH) / 2;
         top = (height - PANEL_HEIGHT) / 2;
         buttonList.clear();
+        GuiSlider rangeSlider = new GuiSlider(3, left + 7, top + RANGE_TOP, PANEL_WIDTH - 14, 20,
+                "", "", XrayClientState.MIN_SEARCH_RADIUS, XrayClientState.MAX_SEARCH_RADIUS, searchRadius,
+                false, true, slider -> {
+                    searchRadius = slider.getValueInt();
+                    slider.displayString = I18n.format("screen.veinminerplus.xray.range", searchRadius);
+                });
+        rangeSlider.updateSlider();
+        buttonList.add(rangeSlider);
         buttonList.add(new GuiButton(1, left + 7, top + BUTTON_TOP, BUTTON_WIDTH, 20,
                 I18n.format("screen.veinminerplus.xray.clear")));
         buttonList.add(new GuiButton(2, left + PANEL_WIDTH - 7 - BUTTON_WIDTH, top + BUTTON_TOP, BUTTON_WIDTH,
@@ -54,14 +66,13 @@ public final class XraySelectionScreen extends GuiScreen {
                 selected.set(index, new XrayClientState.Selection(ItemStack.EMPTY, value.color()));
             }
         } else if (button.id == 2) {
-            onGuiClosed();
             mc.displayGuiScreen(null);
         }
     }
 
     @Override
     public void onGuiClosed() {
-        XrayClientState.setSelection(selected);
+        XrayClientState.setSelection(selected, searchRadius);
     }
 
     int slotLeft(int index) {
@@ -100,7 +111,7 @@ public final class XraySelectionScreen extends GuiScreen {
                 dragged = value;
                 draggedSlot = index;
             } else if (mouseButton == 0) {
-                ItemStack aimed = aimedOreStack();
+                ItemStack aimed = aimedBlockStack();
                 if (XrayClientState.canAccept(aimed)) {
                     selected.set(index, new XrayClientState.Selection(aimed, value.color()));
                 }
@@ -110,7 +121,7 @@ public final class XraySelectionScreen extends GuiScreen {
         super.mouseClicked(mouseX, mouseY, mouseButton);
     }
 
-    private ItemStack aimedOreStack() {
+    private ItemStack aimedBlockStack() {
         if (mc == null || mc.world == null || mc.objectMouseOver == null
                 || mc.objectMouseOver.typeOfHit != RayTraceResult.Type.BLOCK) {
             return ItemStack.EMPTY;
@@ -149,7 +160,8 @@ public final class XraySelectionScreen extends GuiScreen {
         drawTexturedModalRect(left, top, 0, 0, PANEL_WIDTH, 35);
         drawTexturedModalRect(left, top + 35, 0, 126, PANEL_WIDTH, 13);
         drawTexturedModalRect(left, top + 48, 0, 126, PANEL_WIDTH, 13);
-        drawTexturedModalRect(left, top + 61, 0, 126, PANEL_WIDTH, 4);
+        drawTexturedModalRect(left, top + 61, 0, 126, PANEL_WIDTH, 13);
+        drawTexturedModalRect(left, top + 74, 0, 126, PANEL_WIDTH, 13);
         drawCenteredString(fontRenderer, I18n.format("screen.veinminerplus.xray.title"), width / 2, top + 6,
                 0x404040);
         RenderItem renderItem = mc.getRenderItem();

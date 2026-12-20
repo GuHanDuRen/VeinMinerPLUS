@@ -7,6 +7,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.network.NetworkRegistry;
@@ -14,7 +15,7 @@ import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.simple.SimpleChannel;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "11";
+    private static final String PROTOCOL_VERSION = "13";
     static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -100,8 +101,16 @@ public final class NetworkHandler {
                 (payload, buffer) -> {
                     buffer.writeVarInt(payload.action());
                     buffer.writeBoolean(payload.autoSkip());
+                    buffer.writeByte(payload.targetSlot());
+                    if (payload.targetSlot() == Replacement.BACKPACK) buffer.writeItem(payload.savedTarget());
                 },
-                buffer -> new RegionControlPayload(buffer.readVarInt(), buffer.readBoolean()),
+                buffer -> {
+                    int action = buffer.readVarInt();
+                    boolean skip = buffer.readBoolean();
+                    int slot = buffer.readByte();
+                    return new RegionControlPayload(action, skip, slot,
+                            slot == Replacement.BACKPACK ? buffer.readItem() : ItemStack.EMPTY);
+                },
                 NetworkHandler::handleRegionControl, Optional.of(NetworkDirection.PLAY_TO_SERVER));
         CHANNEL.registerMessage(packetId++, RegionStatusPayload.class,
                 (payload, buffer) -> {
@@ -148,8 +157,8 @@ public final class NetworkHandler {
         CHANNEL.sendToServer(new RegionSelectPayload(first.asLong(), second.asLong()));
     }
 
-    static void sendRegionControl(int action, boolean autoSkip) {
-        CHANNEL.sendToServer(new RegionControlPayload(action, autoSkip));
+    static void sendRegionControl(int action, boolean autoSkip, int targetSlot, ItemStack savedTarget) {
+        CHANNEL.sendToServer(new RegionControlPayload(action, autoSkip, targetSlot, savedTarget));
     }
 
     static void sendRegionStatus(ServerPlayer player, RegionPhase phase,
@@ -276,7 +285,7 @@ public final class NetworkHandler {
         context.enqueueWork(() -> {
             ServerPlayer player = context.getSender();
             if (player != null) {
-                ChainEvents.controlRegion(player, payload.action(), payload.autoSkip());
+                ChainEvents.controlRegion(player, payload.action(), payload.autoSkip(), payload.targetSlot(), payload.savedTarget());
             }
         });
         context.setPacketHandled(true);
@@ -314,6 +323,8 @@ public final class NetworkHandler {
                 Config.MAX_NORMAL_BLOCKS_PER_TICK.set(Mth.clamp(payload.maxNormalBlocksPerTick(), 1, Integer.MAX_VALUE));
                 Config.MAX_BLAST_BLOCKS.set(Mth.clamp(payload.maxBlastBlocks(), 32, Integer.MAX_VALUE));
                 Config.MAX_BLAST_BLOCKS_PER_TICK.set(Mth.clamp(payload.maxBlastBlocksPerTick(), 1, Integer.MAX_VALUE));
+                Config.MAX_REGION_BLOCKS_PER_TICK.set(Mth.clamp(payload.maxRegionBlocksPerTick(), 1, Integer.MAX_VALUE));
+                Config.MAX_REPLACE_BLOCKS_PER_TICK.set(Mth.clamp(payload.maxReplaceBlocksPerTick(), 1, Integer.MAX_VALUE));
                 Config.BLAST_SEARCH_DISTANCE.set(Mth.clamp(payload.blastSearchDistance(), 3, Integer.MAX_VALUE));
                 Config.BLAST_CHUNK_SCANS_PER_TICK.set(Mth.clamp(payload.blastChunkScansPerTick(), 1,
                         Config.MAX_BLAST_CHUNK_SCANS_PER_TICK));
@@ -384,14 +395,15 @@ public final class NetworkHandler {
     private record RegionSelectPayload(long first, long second) {
     }
 
-    private record RegionControlPayload(int action, boolean autoSkip) {
+    private record RegionControlPayload(int action, boolean autoSkip, int targetSlot, ItemStack savedTarget) {
     }
 
     private record RegionStatusPayload(int phase, long min, long max, boolean hasPaused, long paused) {
     }
 
     public record ConfigSnapshotPayload(int maxNormalBlocks, int maxNormalBlocksPerTick,
-            int maxBlastBlocks, int maxBlastBlocksPerTick, int blastSearchDistance,
+            int maxBlastBlocks, int maxBlastBlocksPerTick, int maxRegionBlocksPerTick, int maxReplaceBlocksPerTick,
+            int blastSearchDistance,
             int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
             boolean blastAutoReduceRadius,
             boolean consumeHunger, boolean clearFluids, boolean aeTerminalInsert, int mode,
@@ -399,6 +411,7 @@ public final class NetworkHandler {
         static ConfigSnapshotPayload current(ServerPlayer player) {
             return new ConfigSnapshotPayload(Config.MAX_NORMAL_BLOCKS.get(), Config.MAX_NORMAL_BLOCKS_PER_TICK.get(),
                     Config.MAX_BLAST_BLOCKS.get(), Config.MAX_BLAST_BLOCKS_PER_TICK.get(),
+                    Config.MAX_REGION_BLOCKS_PER_TICK.get(), Config.MAX_REPLACE_BLOCKS_PER_TICK.get(),
                     Config.BLAST_SEARCH_DISTANCE.get(), Config.BLAST_CHUNK_SCANS_PER_TICK.get(),
                     Config.BLAST_LOW_TPS_THRESHOLD.get(),
                     Config.BLAST_MANHATTAN.get(), Config.BLAST_AUTO_REDUCE_RADIUS.get(),
@@ -410,7 +423,8 @@ public final class NetworkHandler {
     }
 
     public record ConfigUpdatePayload(int maxNormalBlocks, int maxNormalBlocksPerTick,
-            int maxBlastBlocks, int maxBlastBlocksPerTick, int blastSearchDistance,
+            int maxBlastBlocks, int maxBlastBlocksPerTick, int maxRegionBlocksPerTick, int maxReplaceBlocksPerTick,
+            int blastSearchDistance,
             int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
             boolean blastAutoReduceRadius,
             boolean consumeHunger, boolean clearFluids, boolean aeTerminalInsert, int mode,
@@ -420,7 +434,8 @@ public final class NetworkHandler {
     private static void writeConfigSnapshot(ConfigSnapshotPayload payload, net.minecraft.network.FriendlyByteBuf buffer) {
         writeConfig(buffer, MAX_CONFIG_SNAPSHOT_TEXT_LENGTH,
                 payload.maxNormalBlocks(), payload.maxNormalBlocksPerTick(), payload.maxBlastBlocks(),
-                payload.maxBlastBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
+                payload.maxBlastBlocksPerTick(), payload.maxRegionBlocksPerTick(),
+                payload.maxReplaceBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
                 payload.blastLowTpsThreshold(),
                 payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(),
                 payload.clearFluids(), payload.aeTerminalInsert(), payload.mode(),
@@ -430,7 +445,8 @@ public final class NetworkHandler {
     private static ConfigSnapshotPayload readConfigSnapshot(net.minecraft.network.FriendlyByteBuf buffer) {
         ConfigValues values = readConfig(buffer, MAX_CONFIG_SNAPSHOT_TEXT_LENGTH);
         return new ConfigSnapshotPayload(values.maxNormalBlocks(), values.maxNormalBlocksPerTick(),
-                values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.blastSearchDistance(),
+                values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.maxRegionBlocksPerTick(),
+                values.maxReplaceBlocksPerTick(), values.blastSearchDistance(),
                 values.blastChunkScansPerTick(), values.blastLowTpsThreshold(), values.blastManhattan(),
                 values.blastAutoReduceRadius(),
                 values.consumeHunger(), values.clearFluids(), values.aeTerminalInsert(), values.mode(),
@@ -441,7 +457,8 @@ public final class NetworkHandler {
     private static void writeConfigUpdate(ConfigUpdatePayload payload, net.minecraft.network.FriendlyByteBuf buffer) {
         writeConfig(buffer, MAX_WHITELIST_TEXT_LENGTH,
                 payload.maxNormalBlocks(), payload.maxNormalBlocksPerTick(), payload.maxBlastBlocks(),
-                payload.maxBlastBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
+                payload.maxBlastBlocksPerTick(), payload.maxRegionBlocksPerTick(),
+                payload.maxReplaceBlocksPerTick(), payload.blastSearchDistance(), payload.blastChunkScansPerTick(),
                 payload.blastLowTpsThreshold(),
                 payload.blastManhattan(), payload.blastAutoReduceRadius(), payload.consumeHunger(),
                 payload.clearFluids(), payload.aeTerminalInsert(), payload.mode(),
@@ -451,7 +468,8 @@ public final class NetworkHandler {
     private static ConfigUpdatePayload readConfigUpdate(net.minecraft.network.FriendlyByteBuf buffer) {
         ConfigValues values = readConfig(buffer, MAX_WHITELIST_TEXT_LENGTH);
         return new ConfigUpdatePayload(values.maxNormalBlocks(), values.maxNormalBlocksPerTick(),
-                values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.blastSearchDistance(),
+                values.maxBlastBlocks(), values.maxBlastBlocksPerTick(), values.maxRegionBlocksPerTick(),
+                values.maxReplaceBlocksPerTick(), values.blastSearchDistance(),
                 values.blastChunkScansPerTick(), values.blastLowTpsThreshold(), values.blastManhattan(),
                 values.blastAutoReduceRadius(),
                 values.consumeHunger(), values.clearFluids(), values.aeTerminalInsert(), values.mode(),
@@ -460,6 +478,7 @@ public final class NetworkHandler {
 
     private static void writeConfig(net.minecraft.network.FriendlyByteBuf buffer, int maxTextLength, int maxNormalBlocks,
             int maxNormalBlocksPerTick, int maxBlastBlocks, int maxBlastBlocksPerTick,
+            int maxRegionBlocksPerTick, int maxReplaceBlocksPerTick,
             int blastSearchDistance, int blastChunkScansPerTick, int blastLowTpsThreshold, boolean blastManhattan,
             boolean blastAutoReduceRadius, boolean consumeHunger, boolean clearFluids, boolean aeTerminalInsert,
             int mode, String blockWhitelist, String blockBlacklist) {
@@ -467,6 +486,8 @@ public final class NetworkHandler {
         buffer.writeVarInt(maxNormalBlocksPerTick);
         buffer.writeVarInt(maxBlastBlocks);
         buffer.writeVarInt(maxBlastBlocksPerTick);
+        buffer.writeVarInt(maxRegionBlocksPerTick);
+        buffer.writeVarInt(maxReplaceBlocksPerTick);
         buffer.writeVarInt(blastSearchDistance);
         buffer.writeVarInt(blastChunkScansPerTick);
         buffer.writeVarInt(blastLowTpsThreshold);
@@ -481,14 +502,16 @@ public final class NetworkHandler {
     }
 
     private static ConfigValues readConfig(net.minecraft.network.FriendlyByteBuf buffer, int maxTextLength) {
-        return new ConfigValues(buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(),
+        return new ConfigValues(buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(),
+                buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(),
                 buffer.readVarInt(), buffer.readVarInt(), buffer.readVarInt(), buffer.readBoolean(), buffer.readBoolean(),
                 buffer.readBoolean(), buffer.readBoolean(), buffer.readBoolean(), buffer.readVarInt(),
                 buffer.readUtf(maxTextLength), buffer.readUtf(maxTextLength));
     }
 
     private record ConfigValues(int maxNormalBlocks, int maxNormalBlocksPerTick, int maxBlastBlocks,
-            int maxBlastBlocksPerTick, int blastSearchDistance, int blastChunkScansPerTick, int blastLowTpsThreshold,
+            int maxBlastBlocksPerTick, int maxRegionBlocksPerTick, int maxReplaceBlocksPerTick,
+            int blastSearchDistance, int blastChunkScansPerTick, int blastLowTpsThreshold,
             boolean blastManhattan, boolean blastAutoReduceRadius, boolean consumeHunger, boolean clearFluids,
             boolean aeTerminalInsert, int mode, String blockWhitelist, String blockBlacklist) {
     }

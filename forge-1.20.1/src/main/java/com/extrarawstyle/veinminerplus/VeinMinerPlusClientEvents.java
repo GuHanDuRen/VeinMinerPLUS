@@ -2,7 +2,10 @@ package com.extrarawstyle.veinminerplus;
 
 import org.lwjgl.glfw.GLFW;
 
+import com.mojang.blaze3d.platform.InputConstants;
+
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.InputEvent;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
@@ -35,6 +38,11 @@ public final class VeinMinerPlusClientEvents {
             return;
         }
 
+        if (event.getAction() == GLFW.GLFW_PRESS && VeinMinerPlusClient.GAMMA_OVERRIDE_KEY
+                .isActiveAndMatches(InputConstants.getKey(event.getKey(), event.getScanCode()))) {
+            VeinMinerPlusClient.toggleGammaOverride();
+        }
+
         if (VeinMinerPlusClient.isAeStorageBypassKey(event.getKey(), event.getScanCode())) {
             VeinMinerPlusClient.syncKeyState();
         }
@@ -54,14 +62,16 @@ public final class VeinMinerPlusClientEvents {
         }
 
         if (VeinMinerPlusClient.XRAY_KEY.matches(event.getKey(), event.getScanCode())) {
-            if (event.getAction() == GLFW.GLFW_PRESS
-                    && Minecraft.getInstance().player != null
-                    && Minecraft.getInstance().level != null
-                    && Minecraft.getInstance().screen == null) {
-                VeinMinerPlusClient.clientMode = ChainMode.XRAY;
-                RegionClientState.clearFirstCorner();
-                NetworkHandler.sendModeChange(VeinMinerPlusClient.clientMode);
-                Minecraft.getInstance().setScreen(new XraySelectionScreen());
+            Minecraft minecraft = Minecraft.getInstance();
+            if (event.getAction() == GLFW.GLFW_PRESS && minecraft.player != null
+                    && minecraft.level != null && minecraft.screen == null) {
+                if (VeinMinerPlusClient.isXrayMode()) {
+                    minecraft.setScreen(new XraySelectionScreen());
+                } else {
+                    VeinMinerPlusClient.setClientMode(ChainMode.XRAY);
+                    NetworkHandler.sendModeChange(VeinMinerPlusClient.clientMode);
+                    minecraft.player.displayClientMessage(Component.translatable("message.veinminerplus.xray_switched"), true);
+                }
             }
             return;
         }
@@ -83,6 +93,14 @@ public final class VeinMinerPlusClientEvents {
         }
         if (event.getAction() == GLFW.GLFW_PRESS) {
             VeinMinerPlusClient.syncKeyState();
+        }
+    }
+
+    @SubscribeEvent
+    public static void onMouseButton(InputEvent.MouseButton.Pre event) {
+        if (event.getAction() == GLFW.GLFW_PRESS && VeinMinerPlusClient.GAMMA_OVERRIDE_KEY
+                .isActiveAndMatches(InputConstants.Type.MOUSE.getOrCreate(event.getButton()))) {
+            VeinMinerPlusClient.toggleGammaOverride();
         }
     }
 

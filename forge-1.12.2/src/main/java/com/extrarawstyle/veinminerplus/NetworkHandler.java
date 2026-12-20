@@ -4,8 +4,10 @@ import java.nio.charset.StandardCharsets;
 
 import io.netty.buffer.ByteBuf;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.item.ItemStack;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
+import net.minecraftforge.fml.common.network.ByteBufUtils;
 import net.minecraftforge.fml.common.network.NetworkRegistry;
 import net.minecraftforge.fml.common.network.simpleimpl.IMessage;
 import net.minecraftforge.fml.common.network.simpleimpl.IMessageHandler;
@@ -14,7 +16,7 @@ import net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper;
 import net.minecraftforge.fml.relauncher.Side;
 
 public final class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "11";
+    private static final String PROTOCOL_VERSION = "13";
     public static final int MAX_WHITELIST_TEXT_LENGTH = 4096;
     public static final int MAX_CONFIG_SNAPSHOT_TEXT_LENGTH =
             Config.MAX_WHITELIST_ENTRIES * (Config.MAX_WHITELIST_ENTRY_LENGTH + 1);
@@ -76,9 +78,9 @@ public final class NetworkHandler {
         }
     }
 
-    public static void sendRegionControl(int action, boolean autoSkip) {
+    public static void sendRegionControl(int action, boolean autoSkip, int targetSlot, ItemStack savedTarget) {
         if (CHANNEL != null) {
-            CHANNEL.sendToServer(new RegionControlMessage(action, autoSkip));
+            CHANNEL.sendToServer(new RegionControlMessage(action, autoSkip, targetSlot, savedTarget));
         }
     }
 
@@ -309,13 +311,17 @@ public final class NetworkHandler {
     public static class RegionControlMessage implements IMessage {
         private int action;
         private boolean autoSkip;
+        private int targetSlot;
+        private ItemStack savedTarget = ItemStack.EMPTY;
 
         public RegionControlMessage() {
         }
 
-        public RegionControlMessage(int action, boolean autoSkip) {
+        public RegionControlMessage(int action, boolean autoSkip, int targetSlot, ItemStack savedTarget) {
             this.action = action;
             this.autoSkip = autoSkip;
+            this.targetSlot = targetSlot;
+            this.savedTarget = savedTarget;
         }
 
         public int getAction() {
@@ -330,12 +336,16 @@ public final class NetworkHandler {
         public void fromBytes(ByteBuf buf) {
             action = buf.readInt();
             autoSkip = buf.readBoolean();
+            targetSlot = buf.readByte();
+            savedTarget = targetSlot == Replacement.BACKPACK ? ByteBufUtils.readItemStack(buf) : ItemStack.EMPTY;
         }
 
         @Override
         public void toBytes(ByteBuf buf) {
             buf.writeInt(action);
             buf.writeBoolean(autoSkip);
+            buf.writeByte(targetSlot);
+            if (targetSlot == Replacement.BACKPACK) ByteBufUtils.writeItemStack(buf, savedTarget);
         }
     }
 
@@ -403,6 +413,8 @@ public final class NetworkHandler {
         public int maxNormalBlocksPerTick;
         public int maxBlastBlocks;
         public int maxBlastBlocksPerTick;
+        public int maxRegionBlocksPerTick;
+        public int maxReplaceBlocksPerTick;
         public int blastSearchDistance;
         public int blastChunkScansPerTick;
         public int blastLowTpsThreshold;
@@ -422,6 +434,8 @@ public final class NetworkHandler {
             maxNormalBlocksPerTick = Config.maxNormalBlocksPerTick;
             maxBlastBlocks = Config.maxBlastBlocks;
             maxBlastBlocksPerTick = Config.maxBlastBlocksPerTick;
+            maxRegionBlocksPerTick = Config.maxRegionBlocksPerTick;
+            maxReplaceBlocksPerTick = Config.maxReplaceBlocksPerTick;
             blastSearchDistance = Config.blastSearchDistance;
             blastChunkScansPerTick = Config.blastChunkScansPerTick;
             blastLowTpsThreshold = Config.blastLowTpsThreshold;
@@ -450,6 +464,9 @@ public final class NetworkHandler {
             mode = buf.readInt();
             blockWhitelist = readWhitelist(buf, ruleTextLimit());
             blockBlacklist = readWhitelist(buf, ruleTextLimit());
+            // Older clients send only the original fields. Preserve the server's speed limits.
+            maxRegionBlocksPerTick = buf.isReadable() ? buf.readInt() : Config.maxRegionBlocksPerTick;
+            maxReplaceBlocksPerTick = buf.isReadable() ? buf.readInt() : Config.maxReplaceBlocksPerTick;
         }
 
         @Override
@@ -468,6 +485,8 @@ public final class NetworkHandler {
             buf.writeInt(mode);
             writeWhitelist(buf, blockWhitelist, ruleTextLimit());
             writeWhitelist(buf, blockBlacklist, ruleTextLimit());
+            buf.writeInt(maxRegionBlocksPerTick);
+            buf.writeInt(maxReplaceBlocksPerTick);
         }
 
         protected int ruleTextLimit() {
@@ -480,7 +499,8 @@ public final class NetworkHandler {
         }
 
         public ConfigUpdateMessage(int maxNormalBlocks, int maxNormalBlocksPerTick, int maxBlastBlocks,
-                int maxBlastBlocksPerTick, int blastSearchDistance, int blastChunkScansPerTick,
+                int maxBlastBlocksPerTick, int maxRegionBlocksPerTick, int maxReplaceBlocksPerTick,
+                int blastSearchDistance, int blastChunkScansPerTick,
                 int blastLowTpsThreshold,
                 boolean blastManhattan, boolean blastAutoReduceRadius, boolean consumeHunger, boolean clearFluids,
                 int mode, String blockWhitelist, String blockBlacklist) {
@@ -488,6 +508,8 @@ public final class NetworkHandler {
             this.maxNormalBlocksPerTick = maxNormalBlocksPerTick;
             this.maxBlastBlocks = maxBlastBlocks;
             this.maxBlastBlocksPerTick = maxBlastBlocksPerTick;
+            this.maxRegionBlocksPerTick = maxRegionBlocksPerTick;
+            this.maxReplaceBlocksPerTick = maxReplaceBlocksPerTick;
             this.blastSearchDistance = blastSearchDistance;
             this.blastChunkScansPerTick = blastChunkScansPerTick;
             this.blastLowTpsThreshold = blastLowTpsThreshold;
@@ -740,7 +762,8 @@ public final class NetworkHandler {
                 context.getServerHandler().player.getServerWorld().addScheduledTask(new Runnable() {
                     @Override
                     public void run() {
-                        ChainEvents.controlRegion(context.getServerHandler().player, message.getAction(), message.isAutoSkip());
+                        ChainEvents.controlRegion(context.getServerHandler().player, message.getAction(),
+                                message.isAutoSkip(), message.targetSlot, message.savedTarget);
                     }
                 });
             }
@@ -829,6 +852,8 @@ public final class NetworkHandler {
                             Config.maxNormalBlocksPerTick = clamp(message.maxNormalBlocksPerTick, 1, Integer.MAX_VALUE);
                             Config.maxBlastBlocks = clamp(message.maxBlastBlocks, 32, Integer.MAX_VALUE);
                             Config.maxBlastBlocksPerTick = clamp(message.maxBlastBlocksPerTick, 1, Integer.MAX_VALUE);
+                            Config.maxRegionBlocksPerTick = clamp(message.maxRegionBlocksPerTick, 1, Integer.MAX_VALUE);
+                            Config.maxReplaceBlocksPerTick = clamp(message.maxReplaceBlocksPerTick, 1, Integer.MAX_VALUE);
                             Config.blastSearchDistance = clamp(message.blastSearchDistance, 3, Integer.MAX_VALUE);
                             Config.blastChunkScansPerTick = clamp(message.blastChunkScansPerTick, 1,
                                     Config.MAX_BLAST_CHUNK_SCANS_PER_TICK);

@@ -250,7 +250,7 @@ public final class ChainEvents {
         }
         // Region mode only ever runs from an explicit two-corner selection;
         // holding the chain key while mining must not start a chain job.
-        if (mode == ChainMode.REGION) {
+        if (mode.isRegion()) {
             return;
         }
         if (mode == ChainMode.USE_BLOCK && !isContainer(world, pos)) {
@@ -326,12 +326,25 @@ public final class ChainEvents {
         if (event.phase != TickEvent.Phase.END) {
             return;
         }
-        for (ChainJob job : new ArrayList<ChainJob>(ACTIVE_JOBS.values())) {
+        List<ChainJob> jobs = new ArrayList<>(ACTIVE_JOBS.values());
+        int runningRegions = 0;
+        for (ChainJob job : jobs) {
+            if (job.region && !job.paused) runningRegions++;
+        }
+        long budget = runningRegions == 0 ? 0 : regionBudgetNanos(
+                averageTickNanos(jobs.get(0).world), runningRegions);
+        for (ChainJob job : jobs) {
+            job.regionBudgetNanos = budget;
             job.tick();
         }
         for (RightClickJob job : new ArrayList<RightClickJob>(ACTIVE_RIGHT_CLICK_JOBS.values())) {
             job.tick();
         }
+    }
+
+    // Share up to 8 ms of a 50 ms tick. Even under load, keep the selection moving.
+    static long regionBudgetNanos(long averageTickNanos, int runningRegions) {
+        return Math.max(1_000_000L, Math.min(8_000_000L, 50_000_000L - averageTickNanos)) / runningRegions;
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -375,8 +388,9 @@ public final class ChainEvents {
     public static void setMode(EntityPlayer player, int ordinal) {
         if (player != null) {
             ChainMode mode = ChainMode.fromOrdinal(ordinal);
+            ChainMode previous = getMode(player);
             PLAYER_MODES.put(player.getUniqueID(), mode);
-            if (mode != ChainMode.REGION) {
+            if (mode != previous || !mode.isRegion()) {
                 // Leaving region mode drops any selected box and stops a run,
                 // otherwise the outline would linger with no way to start it.
                 RegionBox pending = PENDING_REGIONS.remove(player.getUniqueID());
@@ -406,7 +420,10 @@ public final class ChainEvents {
         // region keeps its box on screen and pauses instead, so a stray scroll
         // never destroys the selection.
         if (job.region) {
-            job.pauseWithoutBlocker();
+            // Scrolling during the grace period selects the tool for the retry.
+            if (job.toolRetryTicks == 0) {
+                job.pauseWithoutBlocker();
+            }
         } else if (job.dropTarget > 0L) {
             job.finish();
         }
@@ -418,7 +435,7 @@ public final class ChainEvents {
      * which calls {@link #controlRegion}.
      */
     public static void selectRegion(EntityPlayerMP player, BlockPos first, BlockPos second) {
-        if (player == null || getMode(player) != ChainMode.REGION || player.isDead
+        if (player == null || !getMode(player).isRegion() || player.isDead
                 || player.isSpectator()) {
             return;
         }
@@ -473,8 +490,12 @@ public final class ChainEvents {
      * Handles a chain-key chord in region mode. Resumes a paused run, or starts
      * the region that {@link #selectRegion} registered.
      */
-    public static void controlRegion(EntityPlayerMP player, int action, boolean autoSkip) {
-        if (player == null || getMode(player) != ChainMode.REGION) {
+    public static void controlRegion(EntityPlayerMP player, int action, boolean autoSkip, int targetSlot) {
+        controlRegion(player, action, autoSkip, targetSlot, ItemStack.EMPTY);
+    }
+
+    static void controlRegion(EntityPlayerMP player, int action, boolean autoSkip, int targetSlot, ItemStack savedTarget) {
+        if (player == null || !getMode(player).isRegion()) {
             return;
         }
 
@@ -526,10 +547,30 @@ public final class ChainEvents {
                     "message.veinminerplus.region_tool_required"), true);
             return;
         }
-        startRegionJob(player, box, autoSkip);
+        ItemStack replacement = ItemStack.EMPTY;
+        if (getMode(player) == ChainMode.REPLACE) {
+            if (targetSlot == Replacement.BACKPACK && Replacement.selectable(savedTarget)) {
+                replacement = new Replacement().find(player, savedTarget).copy();
+                if (replacement.isEmpty()) {
+                    player.sendStatusMessage(new TextComponentTranslation(
+                            "screen.veinminerplus.replace.missing", savedTarget.getDisplayName()), true);
+                    return;
+                }
+                replacement.setCount(1);
+            } else {
+                replacement = Replacement.target(player, targetSlot);
+            }
+            if (replacement.isEmpty()) {
+                player.sendStatusMessage(new TextComponentTranslation("message.veinminerplus.replace_select"), true);
+                return;
+            }
+        } else if (targetSlot != -1) {
+            return;
+        }
+        startRegionJob(player, box, autoSkip, replacement);
     }
 
-    private static void startRegionJob(EntityPlayerMP player, RegionBox box, boolean autoSkip) {
+    private static void startRegionJob(EntityPlayerMP player, RegionBox box, boolean autoSkip, ItemStack replacement) {
         WorldServer world = player.getServerWorld();
         BlockPos min = box.min();
         BlockPos max = box.max();
@@ -548,9 +589,10 @@ public final class ChainEvents {
         int toolSlot = player.inventory.currentItem;
         // Region eligibility ignores the target block, but debug output names it.
         Block regionBlock = world.getBlockState(min).getBlock();
-        ChainJob job = new ChainJob(world, player, min, regionBlock, EnumFacing.UP, ChainMode.REGION, drops,
+        ChainJob job = new ChainJob(world, player, min, regionBlock, EnumFacing.UP, getMode(player), drops,
                 hunger, toolSlot, min, max);
         job.autoSkip = autoSkip;
+        job.replacement = replacement;
         ACTIVE_JOBS.put(player.getUniqueID(), job);
         NetworkHandler.sendRegionStatus(player, RegionPhase.RUNNING, min, max, null);
         showProgress(player, 0L, drops.itemCount);
@@ -572,7 +614,12 @@ public final class ChainEvents {
 
     private static String eligibilityFailure(WorldServer world, EntityPlayerMP player, BlockPos pos, IBlockState state,
             Block targetBlock, ChainMode mode, Set<String> whitelist) {
-        if (Config.isBlockBlacklisted(state)) {
+        return eligibilityFailure(world, player, pos, state, targetBlock, mode, whitelist, false);
+    }
+
+    private static String eligibilityFailure(WorldServer world, EntityPlayerMP player, BlockPos pos, IBlockState state,
+            Block targetBlock, ChainMode mode, Set<String> whitelist, boolean regionPrechecked) {
+        if (!regionPrechecked && Config.isBlockBlacklisted(state)) {
             return "blacklisted";
         }
         // 流体由区域模式自行处理；其余模式一律不把液体当作可破坏目标。
@@ -592,6 +639,7 @@ public final class ChainEvents {
         switch (mode) {
         case BLAST_ANY:
         case REGION:
+        case REPLACE:
             matches = true;
             break;
         case BLAST_ORES:
@@ -615,7 +663,7 @@ public final class ChainEvents {
         if (!matches) {
             return "mode mismatch";
         }
-        boolean container = isContainer(world, pos);
+        boolean container = !regionPrechecked && isContainer(world, pos);
         if (mode == ChainMode.USE_BLOCK && !container) {
             return "not container";
         }
@@ -872,7 +920,8 @@ public final class ChainEvents {
                 || !player.isEntityAlive() || player.isSpectator() || player.world != world)) {
             return false;
         }
-        if (!isEligible(world, player, pos, state, targetBlock, mode, whitelist)) {
+        // processRegionBlock already excludes containers and blacklisted blocks before checking supplies.
+        if (eligibilityFailure(world, player, pos, state, targetBlock, mode, whitelist, mode.isRegion()) != null) {
             return false;
         }
         DropCapture previous = CAPTURING_DROPS.get();
@@ -1194,8 +1243,11 @@ public final class ChainEvents {
         }
     }
 
+    private enum Attempt { FIRST, AUTO_RETRY, RESUME }
+
     private static final class ChainJob {
         private static final int DROP_FLUSH_INTERVAL_TICKS = 40;
+        private static final int TOOL_RETRY_DELAY_TICKS = 30;
         private int ticksSinceDropFlush;
         private final WorldServer world;
         private final EntityPlayerMP player;
@@ -1241,6 +1293,11 @@ public final class ChainEvents {
         private final int regionSizeZ;
         private final int regionVolume;
         private int regionIndex;
+        private long regionBudgetNanos;
+        private final Replacement materials;
+        private ItemStack replacement = ItemStack.EMPTY;
+        private boolean placementPending;
+        private int toolRetryTicks;
         boolean paused;
         // When true, an unbreakable block is skipped instead of pausing.
         boolean autoSkip;
@@ -1256,6 +1313,7 @@ public final class ChainEvents {
                 ChainMode mode, DropBuffer drops, HungerSnapshot hungerBefore, int toolSlot,
                 BlockPos regionMin, BlockPos regionMax) {
             this.region = regionMin != null && regionMax != null;
+            this.materials = mode == ChainMode.REPLACE ? new Replacement() : null;
             this.regionMin = regionMin;
             this.regionMax = regionMax;
             this.regionSizeX = this.region ? regionMax.getX() - regionMin.getX() + 1 : 0;
@@ -1385,9 +1443,7 @@ public final class ChainEvents {
         /**
          * Walks the selected box from its top layer down. Every layer is visited
          * left to right so the visible crater forms from the top and the player
-         * is not left standing on floating blocks. Air is skipped before the
-         * heavier eligibility checks, and the per-tick check budget keeps a
-         * mostly-empty selection from costing a whole tick.
+         * is not left standing on floating blocks. Only replacement fills air.
          */
         private void tickRegion() {
             // A pause holds the region open until the player presses the chord
@@ -1396,18 +1452,28 @@ public final class ChainEvents {
                 return;
             }
             if (pausedPos != null) {
-                retryPausedPos();
+                boolean automatic = toolRetryTicks > 0;
+                if (!automatic || --toolRetryTicks == 0) {
+                    BlockPos candidate = pausedPos;
+                    pausedPos = null;
+                    if (processRegionBlock(candidate, automatic ? Attempt.AUTO_RETRY : Attempt.RESUME)) {
+                        brokenCount++;
+                        sendProgressIfReady();
+                    }
+                }
                 return;
             }
 
             int breaks = 0;
-            int breakLimit = Config.maxBlastBlocksPerTick;
+            int breakLimit = mode == ChainMode.REPLACE
+                    ? Config.maxReplaceBlocksPerTick : Config.maxRegionBlocksPerTick;
             int checks = 0;
-            int checkLimit = Math.max(breakLimit * 8, 512);
+            long checkLimit = Math.max(breakLimit * 8L, 512L);
+            long start = System.nanoTime();
             int layerSize = regionSizeX * regionSizeZ;
-            UUID playerId = player.getUniqueID();
 
             while (regionIndex < regionVolume && breaks < breakLimit && checks < checkLimit
+                    && (checks == 0 || System.nanoTime() - start < regionBudgetNanos)
                     && brokenCount < Config.maxBlastBlocks && canContinue() && !targetReached()
                     && isToolSlotUnchanged() && !player.isDead && !player.isSpectator()) {
                 int layer = regionIndex / layerSize;
@@ -1419,57 +1485,12 @@ public final class ChainEvents {
                 checks++;
 
                 BlockPos candidate = new BlockPos(x, y, z);
-                if (!world.isValid(candidate) || skipped.contains(candidate)) {
-                    continue;
-                }
-                if (!world.isBlockLoaded(candidate)) {
-                    // Region picks happen at crosshair range, so this only guards
-                    // against a selection made from an unloaded chunk edge.
-                    continue;
-                }
-                IBlockState state = world.getBlockState(candidate);
-                if (state.getBlock() == Blocks.AIR || Config.isBlockBlacklisted(state)
-                        || isContainer(world, candidate)) {
-                    // Blocked and non-block blocks are never the reason to stop.
-                    continue;
-                }
-                // 流体不经过 tryHarvestBlock：它没有掉落，也不该消耗饱食度。
-                // 开启时直接清空，关闭时与空气一样静默跳过，绝不因此暂停任务。
-                if (state.getMaterial().isLiquid()) {
-                    if (Config.clearFluids) {
-                        if (!clearFluid(world, player, candidate)) {
-                            if (autoSkip) {
-                                skipped.add(candidate);
-                                continue;
-                            }
-                            pause(candidate);
-                            return;
-                        }
-                        brokenCount++;
-                        breaks++;
-                    }
-                    continue;
-                }
-                if (!player.isCreative() && !ForgeHooks.canHarvestBlock(state.getBlock(), player, world, candidate)) {
-                    if (autoSkip) {
-                        skipped.add(candidate);
-                        continue;
-                    }
-                    pause(candidate);
+                if (processRegionBlock(candidate, Attempt.FIRST)) {
+                    brokenCount++;
+                    breaks++;
+                } else if (paused || toolRetryTicks > 0) {
                     return;
                 }
-                if (!breakOne(world, player, candidate, state, targetBlock, mode, whitelist)) {
-                    // This covers blocks that look harvestable but whose break
-                    // is rejected (hardness overrides, protection plugins).
-                    if (autoSkip) {
-                        skipped.add(candidate);
-                        continue;
-                    }
-                    pause(candidate);
-                    return;
-                }
-                brokenCount++;
-                breaks++;
             }
 
             if (breaks > 0) {
@@ -1482,13 +1503,104 @@ public final class ChainEvents {
             }
         }
 
+        private boolean processRegionBlock(BlockPos candidate, Attempt attempt) {
+            if (!world.isValid(candidate) || !world.isBlockLoaded(candidate) || skipped.contains(candidate)) {
+                return false;
+            }
+            IBlockState state = world.getBlockState(candidate);
+            boolean fluid = state.getMaterial().isLiquid();
+            boolean air = state.getBlock() == Blocks.AIR;
+            if (placementPending) {
+                // The old block was already harvested. Never mine a second block on resume.
+                placementPending = false;
+                return (air || fluid) && placeReplacement(candidate);
+            }
+            if (air && mode == ChainMode.REGION) {
+                if (attempt == Attempt.FIRST && (candidate.getX() == regionMin.getX() || (candidate.getX() & 15) == 0)) {
+                    skipEmptySection(candidate);
+                }
+                return false;
+            }
+            if (Config.isBlockBlacklisted(state)
+                    || (!air && isContainer(world, candidate))) {
+                return false;
+            }
+            if (mode == ChainMode.REPLACE) {
+                if (fluid || Replacement.matches(state, replacement)) {
+                    return false;
+                }
+                if (!player.isCreative() && materials.find(player, replacement).isEmpty()) {
+                    pauseReplacement(candidate, "message.veinminerplus.replace_empty");
+                    return false;
+                }
+                if (air) {
+                    if (Replacement.canPlace(world, player, candidate, replacement)
+                            && materials.place(world, player, candidate, replacement)) {
+                        return true;
+                    }
+                    if (!autoSkip) pause(candidate);
+                    return false;
+                }
+            }
+            if (fluid && !Config.clearFluids) {
+                return false;
+            }
+            boolean changed = fluid ? clearFluid(world, player, candidate)
+                    : (mode != ChainMode.REPLACE || Replacement.canPlace(world, player, candidate, replacement))
+                            && breakOne(world, player, candidate, state, targetBlock, mode, whitelist);
+            if (changed) {
+                return mode != ChainMode.REPLACE || placeReplacement(candidate);
+            }
+            if (attempt == Attempt.RESUME) {
+                skip(candidate);
+            } else if (autoSkip) {
+                skipped.add(candidate);
+            } else if (fluid || attempt == Attempt.AUTO_RETRY) {
+                pause(candidate);
+            } else {
+                pausedPos = candidate;
+                toolRetryTicks = TOOL_RETRY_DELAY_TICKS;
+            }
+            return false;
+        }
+
+        // The cursor already consumed pos. Skip only contiguous cells in this 16³ section,
+        // stopping at the first row or layer that could belong to another chunk.
+        private void skipEmptySection(BlockPos pos) {
+            Chunk chunk = world.getChunkProvider().getLoadedChunk(pos.getX() >> 4, pos.getZ() >> 4);
+            if (chunk == null) return;
+            ExtendedBlockStorage storage = chunk.getBlockStorageArray()[pos.getY() >> 4];
+            if (storage != null && !storage.isEmpty()) return;
+            regionIndex += Math.min(regionMax.getX(), pos.getX() | 15) - pos.getX();
+            if ((regionMin.getX() >> 4) != (regionMax.getX() >> 4)) return;
+            regionIndex += (Math.min(regionMax.getZ(), pos.getZ() | 15) - pos.getZ()) * regionSizeX;
+            if ((regionMin.getZ() >> 4) != (regionMax.getZ() >> 4)) return;
+            regionIndex += (pos.getY() - Math.max(regionMin.getY(), pos.getY() & ~15)) * regionSizeX * regionSizeZ;
+        }
+
+        private boolean placeReplacement(BlockPos pos) {
+            if (materials.place(world, player, pos, replacement)) {
+                return true;
+            }
+            placementPending = true;
+            pauseReplacement(pos, "message.veinminerplus.replace_failed");
+            return false;
+        }
+
+        private void pauseReplacement(BlockPos pos, String message) {
+            pausedPos = pos;
+            pauseWithoutBlocker();
+            player.sendStatusMessage(new TextComponentTranslation(message, replacement.getDisplayName()), true);
+        }
+
         private void pause(BlockPos pos) {
             paused = true;
             pausedPos = pos;
             flushDrops();
             NetworkHandler.sendRegionStatus(player, RegionPhase.PAUSED, regionMin, regionMax, pos);
             player.sendStatusMessage(new TextComponentTranslation(
-                    "message.veinminerplus.region_paused", String.valueOf(pos.getX()),
+                    mode == ChainMode.REPLACE ? "message.veinminerplus.replace_paused"
+                            : "message.veinminerplus.region_paused", String.valueOf(pos.getX()),
                     String.valueOf(pos.getY()), String.valueOf(pos.getZ())), true);
         }
 
@@ -1498,48 +1610,9 @@ public final class ChainEvents {
                 return;
             }
             paused = true;
-            pausedPos = null;
+            toolRetryTicks = 0;
             flushDrops();
-            NetworkHandler.sendRegionStatus(player, RegionPhase.PAUSED, regionMin, regionMax, null);
-        }
-
-        /**
-         * Retries the block that paused the run after the player pressed the
-         * chord again. If it still cannot be broken it is skipped, and the run
-         * continues instead of stopping forever on one block.
-         */
-        private void retryPausedPos() {
-            BlockPos candidate = pausedPos;
-            pausedPos = null;
-            if (!world.isValid(candidate) || !world.isBlockLoaded(candidate)) {
-                return;
-            }
-            IBlockState state = world.getBlockState(candidate);
-            if (state.getBlock() == Blocks.AIR || Config.isBlockBlacklisted(state)
-                    || isContainer(world, candidate)) {
-                return;
-            }
-            if (state.getMaterial().isLiquid()) {
-                if (Config.clearFluids) {
-                    if (clearFluid(world, player, candidate)) {
-                        brokenCount++;
-                        sendProgressIfReady();
-                    } else {
-                        skip(candidate);
-                    }
-                }
-                return;
-            }
-            if (!player.isCreative() && !ForgeHooks.canHarvestBlock(state.getBlock(), player, world, candidate)) {
-                skip(candidate);
-                return;
-            }
-            if (!breakOne(world, player, candidate, state, targetBlock, mode, whitelist)) {
-                skip(candidate);
-                return;
-            }
-            brokenCount++;
-            sendProgressIfReady();
+            NetworkHandler.sendRegionStatus(player, RegionPhase.PAUSED, regionMin, regionMax, pausedPos);
         }
 
         private void skip(BlockPos pos) {
@@ -2040,23 +2113,22 @@ public final class ChainEvents {
     }
 
     private static double currentTps(WorldServer world) {
+        long average = averageTickNanos(world);
+        return average == 0 ? 20.0D : Math.min(20.0D, 1_000_000_000.0D / average);
+    }
+
+    private static long averageTickNanos(WorldServer world) {
         MinecraftServer server = world.getMinecraftServer();
-        if (server == null || server.tickTimeArray == null) {
-            return 20.0D;
-        }
-        double totalMillis = 0.0D;
+        if (server == null || server.tickTimeArray == null) return 0;
+        long total = 0;
         int samples = 0;
         for (long nanos : server.tickTimeArray) {
-            if (nanos > 0L) {
-                totalMillis += nanos / 1000000.0D;
+            if (nanos > 0) {
+                total += nanos;
                 samples++;
             }
         }
-        if (samples == 0 || totalMillis <= 0.0D) {
-            return 20.0D;
-        }
-        double averageMillis = totalMillis / samples;
-        return Math.min(20.0D, 1000.0D / averageMillis);
+        return samples == 0 ? 0 : total / samples;
     }
 
     private static long chunkKey(int chunkX, int chunkZ) {

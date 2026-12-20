@@ -26,6 +26,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
+import net.minecraftforge.client.settings.KeyConflictContext;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
@@ -48,6 +49,12 @@ public final class VeinMinerPlusClient {
             "key.categories.veinminerplus");
     static final KeyMapping COPY_ORE_TAGS_KEY = new KeyMapping(
             "key.veinminerplus.copy_ore_tags",
+            InputConstants.Type.KEYSYM,
+            InputConstants.UNKNOWN.getValue(),
+            "key.categories.veinminerplus");
+    static final KeyMapping GAMMA_OVERRIDE_KEY = new KeyMapping(
+            "key.veinminerplus.gamma_override",
+            KeyConflictContext.IN_GAME,
             InputConstants.Type.KEYSYM,
             InputConstants.UNKNOWN.getValue(),
             "key.categories.veinminerplus");
@@ -95,9 +102,23 @@ public final class VeinMinerPlusClient {
         event.register(AE_STORAGE_BYPASS_KEY);
         event.register(COPY_BLOCK_ID_KEY);
         event.register(COPY_ORE_TAGS_KEY);
+        event.register(GAMMA_OVERRIDE_KEY);
         event.register(WHITELIST_SELECT_KEY);
         event.register(XRAY_KEY);
         event.register(REGION_MENU_KEY);
+    }
+
+    static void toggleGammaOverride() {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (isInGame(minecraft) && minecraft.getOverlay() == null) {
+            boolean gammaOverride = ClientConfig.toggleGammaOverride();
+            minecraft.player.displayClientMessage(Component.translatable(gammaOverride
+                    ? "message.veinminerplus.gamma_override.on" : "message.veinminerplus.gamma_override.off"), true);
+        }
+    }
+
+    public static boolean isGammaOverrideEnabled() {
+        return ClientConfig.SPEC.isLoaded() && ClientConfig.GAMMA_OVERRIDE.get();
     }
 
     static void copyBlockId() {
@@ -169,7 +190,7 @@ public final class VeinMinerPlusClient {
     static void openConfigScreen(NetworkHandler.ConfigSnapshotPayload config) {
         whitelistSelectionScreen = null;
         pendingWhitelistSelectionReturn = null;
-        clientMode = ChainMode.fromOrdinal(config.mode());
+        setClientMode(ChainMode.fromOrdinal(config.mode()));
         clientNormalLimit = config.maxNormalBlocks();
         setBlacklist(config.blockBlacklist());
         Minecraft.getInstance().setScreen(new VeinMinerConfigScreen(config));
@@ -310,7 +331,7 @@ public final class VeinMinerPlusClient {
      */
     static void openRegionControlScreen() {
         Minecraft minecraft = Minecraft.getInstance();
-        if (!isInGame(minecraft) || clientMode != ChainMode.REGION) {
+        if (!isInGame(minecraft) || !clientMode.isRegion()) {
             return;
         }
         releaseKeyState();
@@ -360,8 +381,8 @@ public final class VeinMinerPlusClient {
     }
 
     static void setClientMode(ChainMode mode) {
-        if (mode != ChainMode.REGION) {
-            RegionClientState.clearFirstCorner();
+        if (mode != clientMode) {
+            RegionClientState.clear();
         }
         clientMode = mode;
     }
@@ -406,7 +427,7 @@ public final class VeinMinerPlusClient {
         // (first corner, second corner, open the control panel). It never
         // mines there, so no chord is needed.
         boolean pickChord = physicalChainHeld && !Screen.hasControlDown() && !Screen.hasShiftDown();
-        if (isInGame(minecraft) && clientMode == ChainMode.REGION && pickChord
+        if (isInGame(minecraft) && clientMode.isRegion() && pickChord
                 && !regionPickChordHeld
                 && whitelistSelectionScreen == null && pendingWhitelistSelectionReturn == null) {
             releaseKeyState();
@@ -416,7 +437,7 @@ public final class VeinMinerPlusClient {
         blastTargetChordHeld = chord;
         boolean held = isChainKeyActive(minecraft)
                 && !(clientMode.isBlast() && chord)
-                && clientMode != ChainMode.REGION
+                && !clientMode.isRegion()
                 && !blastTargetSuppressUntilRelease && pendingBlastTargetMode == null;
         boolean bypassAeStorage = held && (AE_STORAGE_BYPASS_KEY.isDown()
                 || hasDefaultAeStorageBypassKey()

@@ -103,7 +103,7 @@ final class RegionClientState {
         // block outline, and runs late enough to sit on top of the level.
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES
                 || minecraft.level == null || minecraft.player == null
-                || VeinMinerPlusClient.clientMode != ChainMode.REGION) {
+                || !VeinMinerPlusClient.clientMode.isRegion()) {
             return;
         }
         if (firstCorner == null && activeMin == null) {

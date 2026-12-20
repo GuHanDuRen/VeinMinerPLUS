@@ -78,6 +78,11 @@ public final class VeinMinerPlusClient {
             InputConstants.Type.KEYSYM,
             GLFW.GLFW_KEY_APOSTROPHE,
             "key.categories.veinminerplus");
+    private static final KeyMapping GAMMA_OVERRIDE_KEY = new KeyMapping(
+            "key.veinminerplus.gamma_override",
+            InputConstants.Type.KEYSYM,
+            InputConstants.UNKNOWN.getValue(),
+            "key.categories.veinminerplus");
     static ChainMode clientMode = ChainMode.NORMAL;
     private static int clientNormalLimit = Config.DEFAULT_MAX_NORMAL_BLOCKS;
     private static Level estimatedLevel;
@@ -112,12 +117,17 @@ public final class VeinMinerPlusClient {
         event.register(WHITELIST_SELECT_KEY);
         event.register(XRAY_KEY);
         event.register(REGION_MENU_KEY);
+        event.register(GAMMA_OVERRIDE_KEY);
     }
 
     @SubscribeEvent
     public static void onKey(InputEvent.Key event) {
         if (handleWhitelistSelectionKey(event.getKey(), event.getScanCode(), event.getAction())) {
             return;
+        }
+
+        if (event.getAction() == GLFW.GLFW_PRESS) {
+            handleGammaOverridePress(InputConstants.getKey(event.getKey(), event.getScanCode()));
         }
 
         if (REGION_MENU_KEY.matches(event.getKey(), event.getScanCode())) {
@@ -142,11 +152,15 @@ public final class VeinMinerPlusClient {
         }
 
         if (XRAY_KEY.matches(event.getKey(), event.getScanCode())) {
-            if (event.getAction() == GLFW.GLFW_PRESS && isInGame(Minecraft.getInstance())) {
-                clientMode = ChainMode.XRAY;
-                RegionClientState.clearFirstCorner();
-                NetworkHandler.sendModeChange(clientMode);
-                Minecraft.getInstance().setScreen(new XraySelectionScreen());
+            Minecraft minecraft = Minecraft.getInstance();
+            if (event.getAction() == GLFW.GLFW_PRESS && isInGame(minecraft)) {
+                if (isXrayMode()) {
+                    minecraft.setScreen(new XraySelectionScreen());
+                } else {
+                    setClientMode(ChainMode.XRAY);
+                    NetworkHandler.sendModeChange(clientMode);
+                    minecraft.player.displayClientMessage(Component.translatable("message.veinminerplus.xray_switched"), true);
+                }
             }
             return;
         }
@@ -168,6 +182,26 @@ public final class VeinMinerPlusClient {
         if (event.getAction() == GLFW.GLFW_PRESS) {
             syncKeyState();
         }
+    }
+
+    @SubscribeEvent
+    public static void onMouseButton(InputEvent.MouseButton.Post event) {
+        if (event.getAction() == GLFW.GLFW_PRESS) {
+            handleGammaOverridePress(InputConstants.Type.MOUSE.getOrCreate(event.getButton()));
+        }
+    }
+
+    private static void handleGammaOverridePress(InputConstants.Key key) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (GAMMA_OVERRIDE_KEY.isActiveAndMatches(key) && isInGame(minecraft)) {
+            boolean gammaOverride = ClientConfig.toggleGammaOverride();
+            minecraft.player.displayClientMessage(Component.translatable(gammaOverride
+                    ? "message.veinminerplus.gamma_override.on" : "message.veinminerplus.gamma_override.off"), true);
+        }
+    }
+
+    public static boolean isGammaOverrideEnabled() {
+        return ClientConfig.SPEC.isLoaded() && ClientConfig.GAMMA_OVERRIDE.getAsBoolean();
     }
 
     private static void copyBlockId() {
@@ -239,7 +273,7 @@ public final class VeinMinerPlusClient {
     static void openConfigScreen(NetworkHandler.ConfigSnapshotPayload config) {
         whitelistSelectionScreen = null;
         pendingWhitelistSelectionReturn = null;
-        clientMode = ChainMode.fromOrdinal(config.mode());
+        setClientMode(ChainMode.fromOrdinal(config.mode()));
         clientNormalLimit = config.maxNormalBlocks();
         syncBlacklist(config.blockBlacklist());
         Minecraft.getInstance().setScreen(new VeinMinerConfigScreen(config));
@@ -368,7 +402,7 @@ public final class VeinMinerPlusClient {
      */
     private static void openRegionControlScreen() {
         Minecraft minecraft = Minecraft.getInstance();
-        if (!isInGame(minecraft) || clientMode != ChainMode.REGION) {
+        if (!isInGame(minecraft) || !clientMode.isRegion()) {
             return;
         }
         releaseKeyState();
@@ -465,8 +499,8 @@ public final class VeinMinerPlusClient {
     }
 
     static void setClientMode(ChainMode mode) {
-        if (mode != ChainMode.REGION) {
-            RegionClientState.clearFirstCorner();
+        if (mode != clientMode) {
+            RegionClientState.clear();
         }
         clientMode = mode;
     }
@@ -486,8 +520,7 @@ public final class VeinMinerPlusClient {
         }
 
         int direction = event.getScrollDeltaY() > 0.0D ? -1 : 1;
-        clientMode = ChainMode.cycle(clientMode, direction);
-        RegionClientState.clearFirstCorner();
+        setClientMode(ChainMode.cycle(clientMode, direction));
         NetworkHandler.sendModeChange(clientMode);
         event.setCanceled(true);
     }
@@ -542,7 +575,7 @@ public final class VeinMinerPlusClient {
         // (first corner, second corner, open the control panel). It never
         // mines there, so no chord is needed.
         boolean pickChordDown = chainDown && !Screen.hasControlDown() && !Screen.hasShiftDown();
-        if (isInGame(minecraft) && clientMode == ChainMode.REGION && pickChordDown
+        if (isInGame(minecraft) && clientMode.isRegion() && pickChordDown
                 && !regionPickChordDown
                 && whitelistSelectionScreen == null && pendingWhitelistSelectionReturn == null) {
             releaseKeyState();
@@ -552,7 +585,7 @@ public final class VeinMinerPlusClient {
         blastTargetChordDown = chordDown;
         boolean held = isChainKeyActive(minecraft)
                 && !(clientMode.isBlast() && chordDown)
-                && clientMode != ChainMode.REGION;
+                && !clientMode.isRegion();
         boolean bypassAeStorage = held && (AE_STORAGE_BYPASS_KEY.isDown()
                 || (AE_STORAGE_BYPASS_KEY.getKey().getValue() == GLFW.GLFW_KEY_LEFT_SHIFT
                         && InputConstants.isKeyDown(minecraft.getWindow().getWindow(), GLFW.GLFW_KEY_RIGHT_SHIFT)));

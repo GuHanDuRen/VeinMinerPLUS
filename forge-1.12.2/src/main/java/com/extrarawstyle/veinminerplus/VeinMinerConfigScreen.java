@@ -40,11 +40,13 @@ public class VeinMinerConfigScreen extends GuiScreen {
             "screen.veinminerplus.config.normal_limit", "screen.veinminerplus.config.normal_speed",
             "screen.veinminerplus.config.blast_limit", "screen.veinminerplus.config.blast_speed",
             "screen.veinminerplus.config.blast_distance", "screen.veinminerplus.config.blast_scan_speed",
-            "screen.veinminerplus.config.low_tps"
+            "screen.veinminerplus.config.low_tps", "screen.veinminerplus.config.region_speed",
+            "screen.veinminerplus.config.replace_speed"
     };
-    private static final int[] FIELD_MINS = { 32, 1, 32, 1, 3, 1, 5 };
+    private static final int[] FIELD_MINS = { 32, 1, 32, 1, 3, 1, 5, 1, 1 };
     private static final int[] FIELD_MAXES = { Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE,
-            Integer.MAX_VALUE, Integer.MAX_VALUE, Config.MAX_BLAST_CHUNK_SCANS_PER_TICK, 20 };
+            Integer.MAX_VALUE, Integer.MAX_VALUE, Config.MAX_BLAST_CHUNK_SCANS_PER_TICK, 20,
+            Integer.MAX_VALUE, Integer.MAX_VALUE };
     private static final Predicate<String> DIGITS_ONLY = new Predicate<String>() {
         @Override
         public boolean apply(String input) {
@@ -103,29 +105,31 @@ public class VeinMinerConfigScreen extends GuiScreen {
         whitelistRemoveButtons.clear();
         int left = contentLeft();
         int columnWidth = columnWidth();
-        boolean compact = height < 350;
+        boolean compact = height < 380;
+        int header = compact ? 0 : SECTION_HEADER_HEIGHT + 2;
+        int gap = compact ? 0 : SECTION_SPACING;
         contentTop = compact ? 28 : CONTENT_TOP;
-        fieldRowHeight = compact ? 28 : FIELD_ROW_HEIGHT;
+        fieldRowHeight = compact ? 27 : FIELD_ROW_HEIGHT;
         fieldHeight = compact ? 16 : FIELD_HEIGHT;
 
         // Normal Mining Section (row 0-1)
         int sectionTop = contentTop;
         addSectionLabel(left, sectionTop, "screen.veinminerplus.config.section.normal");
-        int normalRowStart = sectionTop + SECTION_HEADER_HEIGHT + 2;
+        int normalRowStart = compact ? 35 : sectionTop + header;
         addField(left, normalRowStart, columnWidth, values[0]);
         addField(left + columnWidth + COLUMN_GAP, normalRowStart, columnWidth, values[1]);
 
         // Blast Mining Section (row 2-5)
-        int blastTop = normalRowStart + fieldRowHeight + SECTION_SPACING;
+        int blastTop = normalRowStart + fieldRowHeight + gap;
         addSectionLabel(left, blastTop, "screen.veinminerplus.config.section.blast");
-        int blastRowStart = blastTop + SECTION_HEADER_HEIGHT + 2;
+        int blastRowStart = blastTop + header;
         addField(left, blastRowStart, columnWidth, values[2]);
         addField(left + columnWidth + COLUMN_GAP, blastRowStart, columnWidth, values[3]);
         int blastRow2 = blastRowStart + fieldRowHeight;
         addField(left, blastRow2, columnWidth, values[4]);
 
         int fullWidth = columnWidth * 2 + COLUMN_GAP;
-        int buttonHeight = 20;
+        int buttonHeight = compact ? fieldHeight : 20;
         int buttonRow1 = blastRow2 + fieldRowHeight;
         buttonList.add(new GuiButton(100, left, buttonRow1, columnWidth, buttonHeight,
                 toggle("screen.veinminerplus.config.manhattan", manhattan)));
@@ -135,16 +139,20 @@ public class VeinMinerConfigScreen extends GuiScreen {
                 toggle("screen.veinminerplus.config.clear_fluids", clearFluids)));
 
         // Performance Section
-        int perfTop = buttonRow1 + fieldRowHeight + SECTION_SPACING;
+        int perfTop = buttonRow1 + fieldRowHeight + gap;
         addSectionLabel(left, perfTop, "screen.veinminerplus.config.section.performance");
-        int perfRowStart = perfTop + SECTION_HEADER_HEIGHT + 2;
+        int perfRowStart = perfTop + header;
         addField(left, perfRowStart, columnWidth, values[5]);
         addField(left + columnWidth + COLUMN_GAP, perfRowStart, columnWidth, values[6]);
 
+        int regionRow = perfRowStart + fieldRowHeight;
+        addField(left, regionRow, columnWidth, values[7]);
+        addField(left + columnWidth + COLUMN_GAP, regionRow, columnWidth, values[8]);
+
         // Player Behavior Section
-        int playerTop = perfRowStart + fieldRowHeight + SECTION_SPACING;
+        int playerTop = regionRow + fieldRowHeight + gap;
         addSectionLabel(left, playerTop, "screen.veinminerplus.config.section.player");
-        int playerRowStart = playerTop + SECTION_HEADER_HEIGHT + 2;
+        int playerRowStart = playerTop + header;
         buttonList.add(new GuiButton(102, left, playerRowStart, columnWidth, buttonHeight,
                 toggle("screen.veinminerplus.config.consume_hunger", consumeHunger)));
         buttonList.add(new GuiButton(103, left + columnWidth + COLUMN_GAP, playerRowStart, columnWidth, buttonHeight,
@@ -369,7 +377,8 @@ public class VeinMinerConfigScreen extends GuiScreen {
                 Integer.toString(initial.maxNormalBlocks), Integer.toString(initial.maxNormalBlocksPerTick),
                 Integer.toString(initial.maxBlastBlocks), Integer.toString(initial.maxBlastBlocksPerTick),
                 Integer.toString(initial.blastSearchDistance), Integer.toString(initial.blastChunkScansPerTick),
-                Integer.toString(initial.blastLowTpsThreshold)
+                Integer.toString(initial.blastLowTpsThreshold), Integer.toString(initial.maxRegionBlocksPerTick),
+                Integer.toString(initial.maxReplaceBlocksPerTick)
         };
         for (int i = 0; i < Math.min(values.length, fields.size()); i++) {
             values[i] = fields.get(i).getText();
@@ -516,7 +525,9 @@ public class VeinMinerConfigScreen extends GuiScreen {
                 Config.DEFAULT_MAX_BLAST_BLOCKS_PER_TICK,
                 Config.DEFAULT_BLAST_SEARCH_DISTANCE,
                 Config.DEFAULT_BLAST_CHUNK_SCANS_PER_TICK,
-                Config.DEFAULT_BLAST_LOW_TPS_THRESHOLD
+                Config.DEFAULT_BLAST_LOW_TPS_THRESHOLD,
+                Config.DEFAULT_MAX_REGION_BLOCKS_PER_TICK,
+                Config.DEFAULT_MAX_REPLACE_BLOCKS_PER_TICK
         };
         for (int index = 0; index < fields.size() && index < defaults.length; index++) {
             fields.get(index).setText(Integer.toString(defaults[index]));
@@ -555,11 +566,13 @@ public class VeinMinerConfigScreen extends GuiScreen {
         int distance = parse(4, initial.blastSearchDistance, FIELD_MINS[4], FIELD_MAXES[4]);
         int scanPerTick = parse(5, initial.blastChunkScansPerTick, FIELD_MINS[5], FIELD_MAXES[5]);
         int lowTps = parse(6, initial.blastLowTpsThreshold, FIELD_MINS[6], FIELD_MAXES[6]);
+        int regionTick = parse(7, initial.maxRegionBlocksPerTick, FIELD_MINS[7], FIELD_MAXES[7]);
+        int replaceTick = parse(8, initial.maxReplaceBlocksPerTick, FIELD_MINS[8], FIELD_MAXES[8]);
         String whitelist = String.join("\n", Config.parseWhitelistText(whitelistText()));
         String blacklist = String.join("\n", Config.parseWhitelistText(blacklistText()));
         NetworkHandler.sendConfigUpdate(new NetworkHandler.ConfigUpdateMessage(normal, normalTick, blast, blastTick,
-                distance, scanPerTick, lowTps, manhattan, autoReduce, consumeHunger, clearFluids, mode.id(),
-                whitelist, blacklist));
+                regionTick, replaceTick, distance, scanPerTick, lowTps, manhattan, autoReduce, consumeHunger,
+                clearFluids, mode.id(), whitelist, blacklist));
         VeinMinerPlusClient.setClientMode(mode);
         mc.displayGuiScreen(null);
     }
@@ -732,34 +745,20 @@ public class VeinMinerConfigScreen extends GuiScreen {
                 6, TEXT_COLOR);
 
         if (!editingRules) {
-            // Draw field groups with improved styling
-            int sectionTop = contentTop;
-
-            // Normal Mining Section
-            drawSectionHeader(left, sectionTop, right, "screen.veinminerplus.config.section.normal");
-            int normalRowStart = sectionTop + SECTION_HEADER_HEIGHT + 2;
-            drawFieldSection(left, normalRowStart, columnWidth, right, 0, 1);
-
-            // Blast Mining Section
-            int blastTop = normalRowStart + fieldRowHeight + SECTION_SPACING;
-            drawSectionHeader(left, blastTop, right, "screen.veinminerplus.config.section.blast");
-            int blastRowStart = blastTop + SECTION_HEADER_HEIGHT + 2;
-            drawFieldSection(left, blastRowStart, columnWidth, right, 2, 4);
-
-            // Performance Section
-            int perfTop = blastRowStart + fieldRowHeight * 2 + SECTION_SPACING;
-            drawSectionHeader(left, perfTop, right, "screen.veinminerplus.config.section.performance");
-            int perfRowStart = perfTop + SECTION_HEADER_HEIGHT + 2;
-            drawFieldSection(left, perfRowStart, columnWidth, right, 5, 6);
-
-            // Player Behavior Section
-            int playerTop = perfRowStart + fieldRowHeight + SECTION_SPACING;
-            drawSectionHeader(left, playerTop, right, "screen.veinminerplus.config.section.player");
-        }
-
-        // Draw all fields
-        for (int i = 0; i < fields.size(); i++) {
-            fields.get(i).drawTextBox();
+            if (height >= 380) {
+                int header = SECTION_HEADER_HEIGHT + 2;
+                drawSectionHeader(left, contentTop, right, "screen.veinminerplus.config.section.normal");
+                drawSectionHeader(left, fields.get(2).y - header, right, "screen.veinminerplus.config.section.blast");
+                drawSectionHeader(left, fields.get(5).y - header, right, "screen.veinminerplus.config.section.performance");
+                drawSectionHeader(left, fields.get(7).y + fieldRowHeight + SECTION_SPACING, right,
+                        "screen.veinminerplus.config.section.player");
+            }
+            for (int i = 0; i < fields.size(); i++) {
+                GuiTextField field = fields.get(i);
+                String label = fontRenderer.trimStringToWidth(I18n.format(FIELD_LABELS[i]), columnWidth);
+                fontRenderer.drawString(label, field.x, field.y - 10, TEXT_COLOR);
+                field.drawTextBox();
+            }
         }
 
         if (editingRules && !whitelistRows.isEmpty()) {
@@ -814,16 +813,6 @@ public class VeinMinerConfigScreen extends GuiScreen {
 
     private void drawSectionHeader(int x, int y, int right, String translationKey) {
         fontRenderer.drawString(I18n.format(translationKey), x, y + 4, MUTED_TEXT_COLOR);
-    }
-
-    private void drawFieldSection(int left, int startY, int columnWidth, int right, int startField, int endField) {
-        for (int i = startField; i <= endField && i < fields.size(); i++) {
-            int x = left + ((i - startField) % 2) * (columnWidth + COLUMN_GAP);
-            int y = startY + ((i - startField) / 2) * fieldRowHeight;
-            String label = fontRenderer.trimStringToWidth(I18n.format(FIELD_LABELS[i]), columnWidth);
-            fontRenderer.drawString(label, x, y - 10, TEXT_COLOR);
-            fields.get(i).drawTextBox();
-        }
     }
 
     private void drawWhitelistScrollbar() {

@@ -108,7 +108,7 @@ public final class VeinMinerConfigScreen extends Screen {
         int sectionGap = 8;
 
         int normalRows = compactGrid ? 1 : 2;
-        int blastRows = compactGrid ? 3 : 6;
+        int blastRows = compactGrid ? 4 : 8;
         int normalHeight = headerHeight + rowHeight * normalRows + sectionPadding;
         int blastHeight = headerHeight + rowHeight * blastRows + sectionPadding;
         int performanceHeight = headerHeight + rowHeight * (compactGrid ? 1 : 2) + sectionPadding;
@@ -167,6 +167,12 @@ public final class VeinMinerConfigScreen extends Screen {
                 }).bounds(compactGrid ? secondX : contentX, blastRowFour, cellWidth, 20).build(), blastRowFour);
         helpAreas.add(new HelpArea(compactGrid ? secondX : contentX, blastRowFour, cellWidth, 20,
                 "screen.veinminerplus.config.clear_fluids.description"));
+
+        int regionRow = blastRowFour + rowHeight;
+        addField("screen.veinminerplus.config.region_speed", initial.maxRegionBlocksPerTick(), 1, Integer.MAX_VALUE,
+                contentX, regionRow, cellWidth);
+        addField("screen.veinminerplus.config.replace_speed", initial.maxReplaceBlocksPerTick(), 1, Integer.MAX_VALUE,
+                secondX, compactGrid ? regionRow : regionRow + rowHeight, cellWidth);
 
         int performanceRow = performanceY + headerHeight;
         addField("screen.veinminerplus.config.low_tps", initial.blastLowTpsThreshold(), 5, 20,
@@ -293,6 +299,8 @@ public final class VeinMinerConfigScreen extends Screen {
                 Config.DEFAULT_MAX_BLAST_BLOCKS,
                 Config.DEFAULT_MAX_BLAST_BLOCKS_PER_TICK,
                 Config.DEFAULT_BLAST_SEARCH_DISTANCE,
+                Config.DEFAULT_MAX_REGION_BLOCKS_PER_TICK,
+                Config.DEFAULT_MAX_REPLACE_BLOCKS_PER_TICK,
                 Config.DEFAULT_BLAST_LOW_TPS_THRESHOLD
         };
         for (int index = 0; index < fields.size() && index < defaults.length; index++) {
@@ -357,7 +365,9 @@ public final class VeinMinerConfigScreen extends Screen {
         int distance = parse(fields.get(4).box(), initial.blastSearchDistance(), 3, Integer.MAX_VALUE);
         int scanPerTick = parse(fields.get(5).box(), initial.blastChunkScansPerTick(), 1,
                 Config.MAX_BLAST_CHUNK_SCANS_PER_TICK);
-        int lowTps = parse(fields.get(6).box(), initial.blastLowTpsThreshold(), 5, 20);
+        int regionPerTick = parse(fields.get(6).box(), initial.maxRegionBlocksPerTick(), 1, Integer.MAX_VALUE);
+        int replacePerTick = parse(fields.get(7).box(), initial.maxReplaceBlocksPerTick(), 1, Integer.MAX_VALUE);
+        int lowTps = parse(fields.get(8).box(), initial.blastLowTpsThreshold(), 5, 20);
         String whitelist = normalizedRules(whitelistEditor);
         String blacklist = normalizedRules(blacklistEditor);
         if (whitelist.length() > NetworkHandler.MAX_WHITELIST_TEXT_LENGTH
@@ -366,7 +376,8 @@ public final class VeinMinerConfigScreen extends Screen {
             return;
         }
         NetworkHandler.sendConfigUpdate(new NetworkHandler.ConfigUpdatePayload(normalBlocks, normalPerTick,
-                blastBlocks, blastPerTick, distance, scanPerTick, lowTps, manhattan, autoReduceRadius,
+                blastBlocks, blastPerTick, regionPerTick, replacePerTick, distance, scanPerTick, lowTps,
+                manhattan, autoReduceRadius,
                 consumeHunger, clearFluids, aeTerminalInsert, mode.id(), whitelist, blacklist));
         VeinMinerPlusClient.setClientMode(mode);
         onClose();

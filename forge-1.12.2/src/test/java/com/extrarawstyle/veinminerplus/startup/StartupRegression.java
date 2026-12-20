@@ -66,7 +66,8 @@ public final class StartupRegression {
             require(result == input, "Server changed client bytecode");
         }
         setField(FMLLaunchHandler.class, "side", Side.CLIENT);
-        require(new StartupLoadingPlugin().getASMTransformerClass().length == 1, "Default is not enabled");
+        String[] enabled = new StartupLoadingPlugin().getASMTransformerClass();
+        require(Arrays.asList(enabled).contains(StartupTransformer.class.getName()), "Default is not enabled");
         require(Files.isRegularFile(config), "Default client config was not created early");
         Configuration values = new Configuration(config.toFile());
         require(values.get(Configuration.CATEGORY_CLIENT, "customStartupAnimation", false).getBoolean(),
@@ -74,8 +75,11 @@ public final class StartupRegression {
         values.get(Configuration.CATEGORY_CLIENT, "customStartupAnimation", true).set(false);
         values.get(Configuration.CATEGORY_CLIENT, "unrelatedSetting", "keep").set("keep");
         values.save();
-        require(new StartupLoadingPlugin().getASMTransformerClass().length == 0,
-                "Disabled configuration registered a transformer");
+        String[] disabled = new StartupLoadingPlugin().getASMTransformerClass();
+        require(!Arrays.asList(disabled).contains(StartupTransformer.class.getName()),
+                "Disabled configuration registered the startup transformer");
+        require(disabled.length == 1 && Arrays.asList(enabled).contains(disabled[0]),
+                "Shader night vision must work independently of the startup animation");
         Configuration reloaded = new Configuration(config.toFile());
         require(!reloaded.get(Configuration.CATEGORY_CLIENT, "customStartupAnimation", true).getBoolean(),
                 "Disabled value was overwritten");

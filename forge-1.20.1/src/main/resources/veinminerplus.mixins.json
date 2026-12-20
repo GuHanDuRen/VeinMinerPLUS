@@ -8,6 +8,10 @@
     "Ae2BypassDropMergeMixin",
     "ItemEntityDropTraceMixin"
   ],
+  "client": [
+    "LightTextureGammaMixin",
+    "ShaderNightVisionMixin"
+  ],
   "injectors": {
     "defaultRequire": 0
   }

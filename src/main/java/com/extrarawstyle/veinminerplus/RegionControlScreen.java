@@ -8,6 +8,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
 
 /**
  * Region control panel, split into two columns.
@@ -43,6 +44,9 @@ final class RegionControlScreen extends Screen {
     private Button pauseButton;
     private Button clearButton;
     private Button applyButton;
+    private Button targetButton;
+    private ItemStack target = ItemStack.EMPTY;
+    private boolean hasBackpack;
 
     private int left;
     private int top;
@@ -56,7 +60,8 @@ final class RegionControlScreen extends Screen {
     private int contentTop;
 
     RegionControlScreen() {
-        super(Component.translatable("screen.veinminerplus.region.title"));
+        super(Component.translatable(VeinMinerPlusClient.clientMode == ChainMode.REPLACE
+                ? "screen.veinminerplus.replace.title" : "screen.veinminerplus.region.title"));
     }
 
     @Override
@@ -108,24 +113,34 @@ final class RegionControlScreen extends Screen {
     }
 
     private void buildButtons(RegionPhase phase) {
+        boolean replace = VeinMinerPlusClient.clientMode == ChainMode.REPLACE;
+        int actionY = contentTop + 11;
+        int step = BUTTON_HEIGHT + (replace ? 2 : 4);
         startPauseButton = addRenderableWidget(Button.builder(startLabel(phase, "pause"),
                 button -> sendControl(RegionAction.START, false))
-                .bounds(rightColumnX, contentTop + 11, columnWidth, BUTTON_HEIGHT).build());
+                .bounds(rightColumnX, actionY, columnWidth, BUTTON_HEIGHT).build());
 
         startSkipButton = addRenderableWidget(Button.builder(startLabel(phase, "skip"),
                 button -> sendControl(RegionAction.START, true))
-                .bounds(rightColumnX, contentTop + 11 + 24, columnWidth, BUTTON_HEIGHT).build());
+                .bounds(rightColumnX, actionY + step, columnWidth, BUTTON_HEIGHT).build());
 
         pauseButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.veinminerplus.region.pause"),
                 button -> sendControl(RegionAction.PAUSE, false))
-                .bounds(rightColumnX, contentTop + 11 + 48, columnWidth, BUTTON_HEIGHT).build());
+                .bounds(rightColumnX, actionY + 2 * step, columnWidth, BUTTON_HEIGHT).build());
 
         clearButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.veinminerplus.region.clear"),
                 button -> sendControl(RegionAction.CLEAR, false))
-                .bounds(rightColumnX, contentTop + 11 + 72, columnWidth, BUTTON_HEIGHT).build());
+                .bounds(rightColumnX, actionY + 3 * step, columnWidth, BUTTON_HEIGHT).build());
 
+        if (replace) {
+            hasBackpack = BackpackMaterial.hasBackpack(minecraft.player);
+            target = ClientConfig.lastReplacement(minecraft.player.registryAccess());
+            targetButton = addRenderableWidget(Button.builder(Component.empty(), button ->
+                    minecraft.setScreen(new ReplacementPicker(this, this::selectTarget)))
+                    .bounds(rightColumnX, actionY + 4 * step, columnWidth, BUTTON_HEIGHT).build());
+        }
         applyButton = addRenderableWidget(Button.builder(
                 Component.translatable("screen.veinminerplus.region.apply"),
                 button -> applyCoordinates())
@@ -135,8 +150,21 @@ final class RegionControlScreen extends Screen {
                 .bounds(leftColumnX, contentTop + 122, panelWidth - PANEL_MARGIN * 2, BUTTON_HEIGHT).build());
     }
 
+    private void selectTarget(int slot) {
+        ClientConfig.rememberReplacement(Replacement.target(minecraft.player, slot), minecraft.player.registryAccess());
+    }
+
     private void sendControl(int action, boolean autoSkip) {
-        NetworkHandler.sendRegionControl(action, autoSkip);
+        int targetSlot = -1;
+        if (targetButton != null && action == RegionAction.START && RegionClientState.phase() != RegionPhase.PAUSED) {
+            targetSlot = Replacement.findSlot(minecraft.player, target);
+            if (targetSlot < 0) {
+                if (!hasBackpack || target.isEmpty()) return;
+                targetSlot = Replacement.BACKPACK;
+            }
+        }
+        NetworkHandler.sendRegionControl(action, autoSkip, targetSlot,
+                targetSlot == Replacement.BACKPACK ? target : ItemStack.EMPTY);
         if (action == RegionAction.CLEAR) {
             RegionClientState.clear();
         }
@@ -199,6 +227,9 @@ final class RegionControlScreen extends Screen {
     }
 
     private void drawStatus(GuiGraphics graphics, RegionPhase phase) {
+        if (targetButton != null) {
+            graphics.drawCenteredString(font, title, width / 2, top + 9, 0xFFFFFFFF);
+        }
         int y = top + 24;
         for (var line : font.split(statusComponent(phase), panelWidth - PANEL_MARGIN * 2)) {
             graphics.drawCenteredString(font, line, width / 2, y, MUTED_TEXT_COLOR);
@@ -256,6 +287,15 @@ final class RegionControlScreen extends Screen {
                 || phase == RegionPhase.PAUSED;
         boolean canStart = phase == RegionPhase.CONFIRMED || phase == RegionPhase.PAUSED;
 
+        if (targetButton != null) {
+            boolean available = !target.isEmpty() && (hasBackpack || Replacement.findSlot(minecraft.player, target) >= 0);
+            targetButton.active = phase == RegionPhase.CONFIRMED || phase == RegionPhase.NONE;
+            targetButton.setMessage(!targetButton.active ? Component.translatable("screen.veinminerplus.replace.locked")
+                    : target.isEmpty() ? Component.translatable("screen.veinminerplus.replace.choose")
+                    : available ? target.getHoverName()
+                    : Component.translatable("screen.veinminerplus.replace.missing", target.getHoverName()));
+            canStart &= phase == RegionPhase.PAUSED || available;
+        }
         startPauseButton.setMessage(startLabel(phase, "pause"));
         startPauseButton.active = canStart;
         startSkipButton.setMessage(startLabel(phase, "skip"));
